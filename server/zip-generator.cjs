@@ -80,7 +80,7 @@ function getGeneral126Html(r) {
   const d = r.details || {};
   const refNo = r.id ? `FV-${String(r.id).padStart(4, '0')}` : 'FV-REF';
   let rawApplicantName = d.fullName || r.applicant_name || '—';
-  let activeSalutation = (d.salutation || r.applicant_salutation || 'Mr.');
+  let activeSalutation = (d.salutation || r.applicant_salutation || '');
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
     activeSalutation = prefixMatch[1];
@@ -663,7 +663,7 @@ function getAppendix16Html(r) {
   const deptEndorsement = d.departmentHeadEndorsement || {};
   const activeSalutation = (deptEndorsement.officerSalutation && deptEndorsement.officerSalutation !== 'Mr./Mrs./Miss')
     ? deptEndorsement.officerSalutation
-    : (r.applicant_salutation || d.salutation || 'Mr.');
+    : (r.applicant_salutation || d.salutation || '');
   let rawApplicantName = r.applicant_name || d.fullName || '—';
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
@@ -677,7 +677,7 @@ function getAppendix16Html(r) {
   const service = d.service || '—';
   const firstApptDate = d.firstAppointmentDate || '—';
   const department = d.department || r.department_name || '—';
-  const ministry = d.ministry || deptEndorsement.ministryName || 'Ministry of Public Administration';
+  const ministry = d.ministry || deptEndorsement.ministryName || '—';
 
   const dutyCoverName = d.dutyCoverName || '—';
   const dutyCoverDesignation = d.dutyCoverDesignation || '—';
@@ -1053,24 +1053,24 @@ function getOfficeUseOnlyHtml(r) {
 function getDeptHeadLetterHtml(r) {
   const d = r.details || {};
   const endorsement = d.departmentHeadEndorsement || {};
-  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || 'Sri Lanka Telecom and its Subsidiaries and Allied Institutions';
-  const rawMinistry = endorsement.ministryName || d.ministry || 'Technology';
+  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || '—';
+  const rawMinistry = endorsement.ministryName || d.ministry || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
 
   let rawApplicantName = d.fullName || r.applicant_name || '—';
   let activeSalutation = (endorsement.officerSalutation && endorsement.officerSalutation !== 'Mr./Mrs./Miss')
     ? endorsement.officerSalutation
-    : (r.applicant_salutation || d.salutation || 'Mr.');
+    : (r.applicant_salutation || d.salutation || '');
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
     activeSalutation = prefixMatch[1];
     rawApplicantName = rawApplicantName.slice(prefixMatch[0].length).trim();
   }
 
-  const refNo = endorsement.myNo || (r.id ? `SLT/HR/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
-  const date = endorsement.date || '2026-10-16';
-  const recommendation = endorsement.recommendation || 'recommended';
-  const pmPermission = endorsement.primeMinisterPermission || 'obtained';
+  const refNo = endorsement.myNo || (r.id ? `FV/LV/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
+  const date = endorsement.date || '...........................';
+  const recommendation = endorsement.recommendation || '';
+  const pmPermission = endorsement.primeMinisterPermission || '';
   const remarks = endorsement.remarks || '';
   const signature = endorsement.signature;
   const headName = endorsement.completedBy?.name || 'Head of Department';
@@ -1114,19 +1114,21 @@ function getDeptHeadLetterHtml(r) {
       <div class="clause-num">1</div>
       <div class="clause-body">
         forward herewith two copies of the leave application of<br />
-        ${activeSalutation} <span class="dotted"><u>${rawApplicantName}</u></span>. I certify that acting arrangement have been made and that there is no disciplinary action pending or contemplated against this officer.
+        ${activeSalutation ? `${activeSalutation} ` : ''}<span class="dotted"><u>${rawApplicantName}</u></span>.
+        Acting arrangements: ${endorsement.actingArrangementsCertified ? 'certified' : 'not certified'}.
+        Disciplinary clearance: ${endorsement.noDisciplinaryActionCertified ? 'certified' : 'not certified'}.
       </div>
     </div>
     <div class="clause">
       <div class="clause-num">2</div>
       <div class="clause-body">
-        Prime Minister’s permission has been obtained in terms of Chapter XV -10:1 of the Establishments code. ${pmPermission === 'obtained' ? '<strong style="color: #166534; font-size: 13.5px;">(Obtained / ලබාගෙන ඇත)</strong>' : ''}
+        ${pmPermission === 'obtained' ? 'Prime Minister’s permission has been obtained in terms of Chapter XV -10:1 of the Establishments Code.' : pmPermission === 'not_applicable' ? 'Prime Minister permission is recorded as not applicable under Chapter XV -10:1.' : 'Prime Minister permission status has not been recorded.'}
       </div>
     </div>
     <div class="clause">
       <div class="clause-num">3</div>
       <div class="clause-body">
-        Leave is ${recommendation === 'recommended' ? '<span class="rec-high">recommended</span> / <span class="rec-mut">not recommended</span>.' : '<span class="rec-mut">recommended</span> / <span class="rec-high" style="color: #b91c1c;">not recommended</span>.'}
+        Leave is ${recommendation === 'recommended' ? '<span class="rec-high">recommended</span> / <span class="rec-mut">not recommended</span>.' : recommendation === 'not_recommended' ? '<span class="rec-mut">recommended</span> / <span class="rec-high" style="color: #b91c1c;">not recommended</span>.' : 'recommended / not recommended (not recorded).'}
       </div>
     </div>
     ${remarks ? `<div style="margin: 12px 0 24px 26px; padding: 8px 14px; background: #f8fafc; border-left: 3px solid #2563eb; font-size: 13.5px; font-style: italic;"><strong>Observations / Remarks:</strong> ${remarks}</div>` : ''}
@@ -1151,25 +1153,20 @@ function getDeptHeadLetterHtml(r) {
 function getSecretaryLetterHtml(r) {
   const d = r.details || {};
   const endorsement = d.departmentHeadEndorsement || {};
-  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || 'Sri Lanka Telecom and its Subsidiaries and Allied Institutions';
-  const rawMinistry = endorsement.ministryName || d.ministry || 'Technology';
+  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || '—';
+  const rawMinistry = endorsement.ministryName || d.ministry || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
 
   const clearances = Array.isArray(d.secretariatClearances) ? d.secretariatClearances : [];
-  const secClearance = clearances.find(c => c.role === 'secretary' || c.decision === 'approve') || d.secretaryApproval || {
-    userName: 'වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)',
-    userDesignation: 'Secretary',
-    ministryName: cleanMinistryName,
-    date: '2026-10-16'
-  };
+  const secClearance = d.secretaryApproval || [...clearances].reverse().find(c => c.role === 'secretary') || null;
 
-  const secRefNo = secClearance?.myNo || (r.id ? `${cleanMinistryName.slice(0, 3).toUpperCase()}/SEC/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
+  const secRefNo = secClearance?.myNo || '...........................';
   const headName = endorsement.completedBy?.name || 'Head of Department';
   const headDesignation = endorsement.completedBy?.designation || 'Head of Department / Institution';
-  const isApproved = r.status === 'Approved' || secClearance?.decision === 'approve';
-  const secDate = secClearance?.date || '2026-10-16';
+  const isApproved = secClearance?.decision === 'approve';
+  const secDate = secClearance?.date || '...........................';
   const secSignature = secClearance?.signature;
-  const secName = secClearance?.userName || 'වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)';
+  const secName = secClearance?.userName || secClearance?.signatoryName || '';
 
   return `<!DOCTYPE html>
 <html>
@@ -1289,11 +1286,11 @@ function getNoteSheetHtml(r) {
   const d = r.details || {};
   const refNo = r.id ? `FV-${String(r.id).padStart(4, '0')}` : 'FV-REF';
   const applicantName = d.fullName || r.applicant_name || '—';
-  const activeSalutation = r.applicant_salutation || d.salutation || 'Mr.';
-  const sinhalaHonorific = activeSalutation === 'Mrs.' ? 'මහත්මිය' : (activeSalutation === 'Miss' ? 'මෙනවිය' : 'මහතා');
+  const activeSalutation = r.applicant_salutation || d.salutation || '';
+  const sinhalaHonorific = activeSalutation === 'Mrs.' ? 'මහත්මිය' : (activeSalutation === 'Miss' ? 'මෙනවිය' : (activeSalutation === 'Mr.' ? 'මහතා' : 'නිලධාරියා'));
   const designation = d.designation || r.designation || '—';
   const department = r.department_name || d.department || '—';
-  const rawMinistry = d.ministry || 'Technology';
+  const rawMinistry = d.ministry || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
   const note = d.noteSheet || {};
   const completedBy = d.officerCompletedBy || {};

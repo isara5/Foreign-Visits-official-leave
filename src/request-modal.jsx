@@ -37,6 +37,31 @@ import {
 } from 'lucide-react';
 import SignaturePad from './signature-pad.jsx';
 
+export function getRequestApproval(request, role) {
+  const details = request?.details || {};
+  const clearances = Array.isArray(details.secretariatClearances) ? details.secretariatClearances : [];
+  const detailsRecord = (role === 'secretary' ? details.secretaryApproval : null)
+    || (role === 'president' ? details.presidentialDecision : null)
+    || [...clearances].reverse().find((clearance) => clearance.role === role);
+  if (detailsRecord) {
+    return {
+      ...detailsRecord,
+      userName: detailsRecord.userName || detailsRecord.signatoryName || detailsRecord.name,
+      date: detailsRecord.date || detailsRecord.timestamp?.slice(0, 10),
+    };
+  }
+
+  const approval = request?.approvals?.filter((item) => item.approver_role === role).at(-1);
+  if (!approval) return null;
+  return {
+    userName: approval.approver_name,
+    userDesignation: role,
+    remarks: approval.note || '',
+    date: approval.created_at?.slice(0, 10),
+    decision: approval.decision,
+  };
+}
+
 export function formatFileSize(bytes) {
   if (!bytes) return '';
   if (bytes < 1024) return `${bytes} B`;
@@ -392,7 +417,7 @@ export const formText = {
 };
 
 const initialDetails = {
-  salutation: 'Mr.',
+  salutation: '',
   fullName: '',
   department: '',
   designation: '',
@@ -406,7 +431,7 @@ const initialDetails = {
   endDate: '',
   leaveCategory: '',
   leaveBalance: '',
-  prepaidTicket: 'No',
+  prepaidTicket: '',
   ticketSenderRelationship: '',
   airfareFunding: '',
   maintenanceFunding: '',
@@ -421,7 +446,16 @@ const initialDetails = {
     institutionLetter: null,
     requestLetter: null,
     otherDocuments: null,
+    erdForm2Attachment: null,
+    appendix8: null,
+    appendix15: null,
   },
+  erdNomination: false,
+  erdForm2: {
+    academicQualificationsText: '',
+    previousForeignTrainingText: '',
+  },
+  studyLeaveAgreementRequired: false,
 
   // Appendix 16 fields
   nic: '',
@@ -672,7 +706,11 @@ export default function RequestModal({
   const [form, setForm] = useState({
     ...initialDetails,
     ...editDetails,
-    salutation: editDetails.salutation || editingRequest?.applicant_salutation || user?.salutation || 'Mr.',
+    documents: { ...initialDetails.documents, ...(editDetails.documents || {}) },
+    erdForm2: { ...initialDetails.erdForm2, ...(editDetails.erdForm2 || {}) },
+    erdNomination: Boolean(editDetails.erdNomination),
+    studyLeaveAgreementRequired: Boolean(editDetails.studyLeaveAgreementRequired),
+    salutation: editDetails.salutation || editingRequest?.applicant_salutation || user?.salutation || '',
     fullName: editDetails.fullName || editingRequest?.applicant_name || user?.name || '',
     destination: editDetails.destination || editingRequest?.destination || '',
     purpose: editDetails.purpose || editingRequest?.purpose || '',
@@ -706,7 +744,8 @@ export default function RequestModal({
           const list = await res.json();
           setRegisteredDepts(list);
           if (list.length > 0 && !form.department) {
-            setForm((prev) => ({ ...prev, department: list[0].name }));
+            const registeredDepartment = list.find((department) => department.name === user?.department_name);
+            setForm((prev) => ({ ...prev, department: registeredDepartment?.name || list[0].name }));
           }
         }
       } catch (err) {
@@ -721,6 +760,14 @@ export default function RequestModal({
     : '';
 
   function update(name, value) {
+    if (name.startsWith('erdForm2.')) {
+      const field = name.slice('erdForm2.'.length);
+      setForm((previous) => ({
+        ...previous,
+        erdForm2: { ...(previous.erdForm2 || {}), [field]: value },
+      }));
+      return;
+    }
     setForm((previous) => ({ ...previous, [name]: value }));
   }
 
@@ -819,6 +866,25 @@ export default function RequestModal({
       setError(labels.step2Incomplete);
       return false;
     }
+    if (form.erdNomination) {
+      const erdForm = form.erdForm2 || {};
+      const requiredErdFields = [
+        'programTitle',
+        'programCode',
+        'programDuration',
+        'ministry',
+        'agency',
+        'nomineeName',
+        'emergencyContactName',
+        'academicQualificationsText',
+      ];
+      if (requiredErdFields.some((field) => !erdForm[field]?.trim())) {
+        setError(language === 'si'
+          ? 'ERD Form 2 සඳහා වැඩසටහන, ආයතන, හදිසි සම්බන්ධතා සහ අධ්‍යාපන සුදුසුකම් සම්පූර්ණ කරන්න.'
+          : 'Complete the required ERD Form 2 programme, agency, emergency contact, and qualification details.');
+        return false;
+      }
+    }
     if (!declaration || !signature) {
       setError(labels.step2Incomplete);
       return false;
@@ -882,6 +948,12 @@ export default function RequestModal({
       }
       if (!validateStep2()) return;
       // In Step 3: All 5 documents are optional (not required), proceed to submit
+      if (form.studyLeaveAgreementRequired && (!form.documents?.appendix8 || !form.documents?.appendix15)) {
+        setError(language === 'si'
+          ? 'සම්පූර්ණ වැටුප් අධ්‍යයන නිවාඩුව සඳහා Appendix 8 සහ Appendix 15 දෙකම අමුණන්න.'
+          : 'Appendix 8 and Appendix 15 are required when full-pay study leave is selected.');
+        return;
+      }
     } else {
       if (step === 1) {
         goToPersonalStep2();
@@ -1120,10 +1192,12 @@ export default function RequestModal({
                           {language === 'si' ? 'ගෞරව නාමය' : 'Title'} *
                         </label>
                         <select
-                          value={form.salutation || 'Mr.'}
+                          value={form.salutation || ''}
                           onChange={(e) => update('salutation', e.target.value)}
+                          required
                           className="form-select"
                         >
+                          <option value="">{language === 'si' ? '-- තෝරන්න --' : '-- Select --'}</option>
                           <option value="Mr.">{language === 'si' ? 'Mr. (මයා)' : 'Mr.'}</option>
                           <option value="Mrs.">{language === 'si' ? 'Mrs. (මිය)' : 'Mrs.'}</option>
                           <option value="Miss">{language === 'si' ? 'Miss (මෙනවිය)' : 'Miss'}</option>
@@ -1138,7 +1212,7 @@ export default function RequestModal({
                           required
                           value={form.fullName}
                           onChange={(e) => update('fullName', e.target.value)}
-                          placeholder="e.g., Kankanamge Nimal Perera"
+                          placeholder="Enter officer's full name"
                           style={{ width: '100%', height: '38px', borderRadius: '6px', border: '1.5px solid #cbd5e1', padding: '0 10px', fontSize: '12.5px', boxSizing: 'border-box' }}
                         />
                       </div>
@@ -1468,6 +1542,54 @@ export default function RequestModal({
                   <span>{labels.step2Notice}</span>
                 </div>
 
+                <label className="declaration-field">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.erdNomination)}
+                    onChange={(event) => update('erdNomination', event.target.checked)}
+                  />
+                  <span>
+                    {language === 'si'
+                      ? 'මෙය ERD විදේශ පුහුණු නාමයෝජනාවක් නම් ERD Form 2 සම්පූර්ණ කරන්න.'
+                      : 'This is an ERD foreign-training nomination (complete the separate ERD Form 2).'}
+                  </span>
+                </label>
+
+                {form.erdNomination && (
+                  <FormSection
+                    title="ERD Form 2 · Essential Information of the Nominee"
+                    number="ERD 2"
+                    subtitle="Separate from General 126 and Appendix 16. Complete the nominee, programme, contact, qualification, and training-history particulars."
+                  >
+                    <InputField name="erdForm2.programTitle" label="Training programme title *" value={form.erdForm2?.programTitle} update={update} required />
+                    <InputField name="erdForm2.programCode" label="ERD code *" value={form.erdForm2?.programCode} update={update} required />
+                    <InputField name="erdForm2.programDuration" label="Programme duration *" value={form.erdForm2?.programDuration} update={update} placeholder="e.g. 3 weeks" required />
+                    <InputField name="erdForm2.programStartDate" label="Training start date" value={form.erdForm2?.programStartDate} update={update} type="date" />
+                    <InputField name="erdForm2.programEndDate" label="Training end date" value={form.erdForm2?.programEndDate} update={update} type="date" min={form.erdForm2?.programStartDate} />
+                    <InputField name="erdForm2.ministry" label="Ministry / Provincial Council *" value={form.erdForm2?.ministry} update={update} required />
+                    <InputField name="erdForm2.agency" label="Agency / institution *" value={form.erdForm2?.agency} update={update} required />
+                    <InputField name="erdForm2.officialContactName" label="Official contact person" value={form.erdForm2?.officialContactName} update={update} />
+                    <InputField name="erdForm2.officialContactDesignation" label="Official contact designation" value={form.erdForm2?.officialContactDesignation} update={update} />
+                    <InputField name="erdForm2.officialContactEmail" label="Official contact email" value={form.erdForm2?.officialContactEmail} update={update} type="email" />
+                    <InputField name="erdForm2.officialContactPhone" label="Official contact phone" value={form.erdForm2?.officialContactPhone} update={update} type="tel" />
+                    <InputField name="erdForm2.nomineeName" label="Nominee full name *" value={form.erdForm2?.nomineeName} update={update} required />
+                    <InputField name="erdForm2.nomineeNIC" label="Nominee NIC" value={form.erdForm2?.nomineeNIC} update={update} />
+                    <InputField name="erdForm2.nomineeDateOfBirth" label="Nominee date of birth" value={form.erdForm2?.nomineeDateOfBirth} update={update} type="date" />
+                    <InputField name="erdForm2.nomineePhone" label="Nominee contact phone" value={form.erdForm2?.nomineePhone} update={update} type="tel" />
+                    <InputField name="erdForm2.nomineeEmail" label="Nominee email" value={form.erdForm2?.nomineeEmail} update={update} type="email" />
+                    <InputField name="erdForm2.nomineeDesignation" label="Nominee designation" value={form.erdForm2?.nomineeDesignation} update={update} />
+                    <InputField name="erdForm2.nomineeService" label="Public service / grade" value={form.erdForm2?.nomineeService} update={update} />
+                    <InputField name="erdForm2.nomineeFirstAppointmentDate" label="Date of first appointment" value={form.erdForm2?.nomineeFirstAppointmentDate} update={update} type="date" />
+                    <InputField name="erdForm2.emergencyContactName" label="Emergency contact name *" value={form.erdForm2?.emergencyContactName} update={update} required />
+                    <InputField name="erdForm2.emergencyContactRelationship" label="Emergency contact relationship" value={form.erdForm2?.emergencyContactRelationship} update={update} />
+                    <InputField name="erdForm2.emergencyContactPhone" label="Emergency contact phone" value={form.erdForm2?.emergencyContactPhone} update={update} type="tel" />
+                    <TextAreaField name="erdForm2.emergencyContactAddress" label="Emergency contact address" value={form.erdForm2?.emergencyContactAddress} update={update} />
+                    <TextAreaField name="erdForm2.academicQualificationsText" label="Higher education qualifications * (qualification, institution, year)" value={form.erdForm2?.academicQualificationsText} update={update} required />
+                    <TextAreaField name="erdForm2.previousForeignTrainingText" label="Foreign training during the previous three years (programme, period, country)" value={form.erdForm2?.previousForeignTrainingText} update={update} />
+                    <TextAreaField name="erdForm2.departmentCertification" label="Head of department certification / relevance to duties" value={form.erdForm2?.departmentCertification} update={update} />
+                  </FormSection>
+                )}
+
                 {/* 1. OFFICER IDENTIFICATION & MINISTRY */}
                 <FormSection
                   title={labels.identificationSection}
@@ -1479,7 +1601,7 @@ export default function RequestModal({
                     label={`${labels.fullName} *`}
                     value={form.fullName}
                     update={update}
-                    placeholder="e.g., Kankanamge Nimal Perera"
+                    placeholder="Enter officer's full name"
                     required
                   />
                   <ReadOnlyField label={labels.designation} value={form.designation || '—'} />
@@ -1506,7 +1628,7 @@ export default function RequestModal({
                     label={`${labels.ministry} *`}
                     value={form.ministry}
                     update={update}
-                    placeholder="e.g., Ministry of Public Administration"
+                    placeholder="Enter ministry name"
                     required
                   />
                 </FormSection>
@@ -1846,9 +1968,74 @@ export default function RequestModal({
                   <div>
                     {language === 'si'
                       ? 'පහත සියලුම ලේඛන විකල්ප (Optional / Not Required) වේ. ඔබට අදාළ ලේඛන තිබේ නම් පමණක් අමුණන්න, නැතහොත් කෙලින්ම අයදුම්පත ඉදිරිපත් කළ හැකිය.'
-                      : 'All 5 documents below are optional (Not Required). Attach only the documents you have available, or proceed straight to submit your application.'}
+                      : 'The five general supporting documents are optional. Appendix 8 and Appendix 15 are required only when full-pay study leave is selected.'}
                   </div>
                 </div>
+
+                <label className="declaration-field">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(form.studyLeaveAgreementRequired)}
+                    onChange={(event) => update('studyLeaveAgreementRequired', event.target.checked)}
+                  />
+                  <span>
+                    {language === 'si'
+                      ? 'සම්පූර්ණ වැටුප් අධ්‍යයන නිවාඩුව සඳහා අයදුම් කරමි (Appendix 8 සහ 15 අවශ්‍යයි).'
+                      : 'This is a full-pay study-leave application (Appendix 8 and Appendix 15 are required).'}
+                  </span>
+                </label>
+
+                {(form.erdNomination || form.studyLeaveAgreementRequired) && (
+                  <FormSection
+                    title="Applicable official forms"
+                    number="PDF"
+                    subtitle="Attach the separate forms that apply to this application."
+                  >
+                    <div className="doc-upload-grid span-2">
+                      {form.erdNomination && (
+                        <FileUploaderCard
+                          title="ERD Form 2 supporting copy"
+                          subtitle="Optional signed / completed copy; the nominee details are recorded separately above."
+                          docKey="erdForm2Attachment"
+                          doc={form.documents?.erdForm2Attachment}
+                          onUpload={handleDocUpload}
+                          onRemove={handleDocRemove}
+                          onPreview={setPreviewDoc}
+                          labels={labels}
+                          icon={FileText}
+                        />
+                      )}
+                      {form.studyLeaveAgreementRequired && (
+                        <>
+                          <FileUploaderCard
+                            title="Appendix 8 · Full-pay study-leave agreement"
+                            subtitle="Required for full-pay study leave."
+                            docKey="appendix8"
+                            doc={form.documents?.appendix8}
+                            onUpload={handleDocUpload}
+                            onRemove={handleDocRemove}
+                            onPreview={setPreviewDoc}
+                            required
+                            labels={labels}
+                            icon={FileText}
+                          />
+                          <FileUploaderCard
+                            title="Appendix 15 · Full-pay study-leave bond"
+                            subtitle="Required for full-pay study leave."
+                            docKey="appendix15"
+                            doc={form.documents?.appendix15}
+                            onUpload={handleDocUpload}
+                            onRemove={handleDocRemove}
+                            onPreview={setPreviewDoc}
+                            required
+                            labels={labels}
+                            icon={FileText}
+                          />
+                        </>
+                      )}
+                    </div>
+                  </FormSection>
+                )}
 
                 <FormSection
                   title={labels.docsHeading}
@@ -2190,8 +2377,8 @@ export function WorkflowHierarchyStepper({ request, language = 'en' }) {
   const clearances = Array.isArray(d.secretariatClearances) ? d.secretariatClearances : [];
   const endorsement = d.departmentHeadEndorsement;
   const assessment = d.officerAssessment || d.officerCompleted;
-  const secApproval = d.secretaryApproval || clearances.find(c => c.role === 'secretary' || c.decision === 'approve');
-  const presDecision = d.presidentialDecision;
+  const secApproval = getRequestApproval(request, 'secretary');
+  const presDecision = getRequestApproval(request, 'president');
 
   // Determine active step index (0-indexed: 0=Applicant, 1=Dept Head, 2=Subject Officer, 3=Asst Sec, 4=Senior Asst Sec, 5=Addl Sec, 6=Secretary, 7=President, 8=Final Outcome)
   let activeIndex = 0;
@@ -2299,7 +2486,7 @@ export function WorkflowHierarchyStepper({ request, language = 'en' }) {
       titleSi: 'අමාත්‍යාංශ ලේකම්',
       descEn: 'Leave Approval & Submission',
       descSi: 'අනුමත ලිපිය හා ඉදිරිපත් කිරීම',
-      actor: secApproval?.userName || secApproval?.signatoryName || (status === 'Approved' ? 'වරුෂණ ශ්‍රී ධනපාල' : null),
+      actor: secApproval?.userName || secApproval?.signatoryName || null,
       date: secApproval?.date || secApproval?.timestamp?.slice(0, 10),
       isCompleted: Boolean(secApproval) || activeIndex > 6,
       isActive: activeIndex === 6
@@ -2837,15 +3024,15 @@ export function ApplicantLiveProcessTracker({
   const d = activeReq.details || (activeReq.applicant_name ? activeReq : {});
   const isOfficial = activeReq.leave_type === 'Official duty' || d.leaveType === 'Official duty' || d.leaveCategory === 'Official duty';
   const clearances = Array.isArray(d.secretariatClearances) ? d.secretariatClearances : [];
+  const secretaryApproval = getRequestApproval(activeReq, 'secretary');
   const hasDeptHeadPart = Boolean(d.departmentHeadEndorsement && (d.departmentHeadEndorsement.signature || d.departmentHeadEndorsement.myNo));
   const hasOfficeUsePart = Boolean(d.officerCompleted || d.officerAssessment?.total || d.officerSignature);
   const hasSecretaryPart = Boolean(
-    d.secretaryApproval?.signature ||
-    d.secretaryApproval?.signatoryName ||
-    d.secretaryApproval?.letterNumber ||
-    d.secretaryApproval?.signedAt ||
-    clearances.some(c => (c.role === 'secretary' || c.role === 'authorized_official') && (c.signature || c.decision)) ||
-    (activeReq.status === 'Approved' || activeReq.status === 'Pending Presidential Approval')
+    secretaryApproval?.signature ||
+    secretaryApproval?.signatoryName ||
+    secretaryApproval?.letterNumber ||
+    secretaryApproval?.signedAt ||
+    secretaryApproval?.decision
   );
 
   return (
@@ -3206,6 +3393,17 @@ export function ApplicantLiveProcessTracker({
         >
           <FolderArchive size={13} />
           <span>{language === 'si' ? `ZIP බාගන්න (FV-${String(activeReq.id).padStart(4, '0')}.zip)` : `Download ZIP (FV-${String(activeReq.id).padStart(4, '0')}.zip)`}</span>
+        </button>
+
+        <button
+          type="button"
+          className="secondary-button"
+          onClick={() => downloadEditableLetter(activeReq, token)}
+          title={language === 'si' ? 'සංස්කරණය කළ හැකි ලිපි කෙටුම්පත බාගන්න' : 'Download editable covering letter draft'}
+          style={{ minHeight: '30px', padding: '5px 10px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+        >
+          <FileDown size={13} />
+          <span>{language === 'si' ? 'Word ලිපි කෙටුම්පත' : 'Editable Word letter'}</span>
         </button>
 
         <button
@@ -4347,7 +4545,7 @@ export function printOfficeUseOnlyPdf(r) {
 
   const officerAssessment = d.officerAssessment || {};
   const refNo = r.id ? `FV-${String(r.id).padStart(4, '0')}` : 'FV-REF';
-  const deptName = d.department || r.department_name || 'Ministry of Civil Security';
+  const deptName = d.department || r.department_name || '—';
   const applicantName = r.applicant_name || d.applicantName || '—';
   const designation = d.designation || '—';
   const purpose = r.purpose || d.purpose || '—';
@@ -4796,14 +4994,14 @@ export function printGeneral126Pdf(r) {
   const d = r.details || (r.applicant_name ? r : {});
   const refNo = r.id ? `FV-${String(r.id).padStart(4, '0')}` : 'FV-REF';
   let rawApplicantName = r.applicant_name || d.fullName || '—';
-  let activeSalutation = (d.salutation || r.applicant_salutation || 'Mr.');
+  let activeSalutation = (d.salutation || r.applicant_salutation || '');
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
     activeSalutation = prefixMatch[1];
     rawApplicantName = rawApplicantName.slice(prefixMatch[0].length).trim();
   }
   const applicantName = rawApplicantName;
-  const applicantDisplayName = (rawApplicantName && rawApplicantName !== '—') ? `${activeSalutation} ${rawApplicantName}` : '—';
+  const applicantDisplayName = (rawApplicantName && rawApplicantName !== '—') ? `${activeSalutation ? `${activeSalutation} ` : ''}${rawApplicantName}` : '—';
   const applicantEmail = r.applicant_email || d.email || '—';
   const deptName = d.department || r.department_name || '—';
   const designation = d.designation || '—';
@@ -4817,14 +5015,14 @@ export function printGeneral126Pdf(r) {
   const endDate = r.end_date || d.endDate || '—';
   const daysApplied = d.daysApplied || (startDate && endDate && startDate !== '—' && endDate !== '—' ? `${Math.max(1, Math.ceil((new Date(endDate) - new Date(startDate)) / (1000 * 60 * 60 * 24)) + 1)}` : '—');
   const purpose = r.purpose || d.purpose || '—';
-  const leaveType = r.leave_type || d.leaveType || 'Personal leave';
-  const leaveCategory = d.leaveCategory || (leaveType === 'Official duty' ? 'Official duty' : 'Annual / vacation leave');
+  const leaveType = r.leave_type || d.leaveType || '—';
+  const leaveCategory = d.leaveCategory || '—';
   const leaveBalance = d.leaveBalance || '—';
 
-  const airfareFunding = d.airfareFunding || (leaveType === 'Official duty' ? 'Government of Sri Lanka (GOSL)' : 'Self-funded / Personal');
-  const prepaidTicket = d.prepaidTicket || 'No';
+  const airfareFunding = d.airfareFunding || '—';
+  const prepaidTicket = d.prepaidTicket || '—';
   const ticketSenderRelationship = d.ticketSenderRelationship || '—';
-  const maintenanceFunding = d.maintenanceFunding || (leaveType === 'Official duty' ? 'Daily Subsistence Allowance (DSA)' : 'Personal funds');
+  const maintenanceFunding = d.maintenanceFunding || '—';
   const maintenancePayerRelationship = d.maintenancePayerRelationship || '—';
 
   const abroadAddress = d.abroadAddress || '—';
@@ -5205,13 +5403,13 @@ export function printAppendix16Pdf(r) {
   let rawApplicantName = r.applicant_name || d.fullName || '—';
   let activeSalutation = (deptEndorsement.officerSalutation && deptEndorsement.officerSalutation !== 'Mr./Mrs./Miss')
     ? deptEndorsement.officerSalutation
-    : (r.applicant_salutation || d.salutation || 'Mr.');
+    : (r.applicant_salutation || d.salutation || '');
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
     activeSalutation = prefixMatch[1];
     rawApplicantName = rawApplicantName.slice(prefixMatch[0].length).trim();
   }
-  const applicantName = `${activeSalutation} ${rawApplicantName}`;
+  const applicantName = `${activeSalutation ? `${activeSalutation} ` : ''}${rawApplicantName}`;
   const nic = d.nic || '—';
   const dateOfBirth = d.dateOfBirth || '—';
   const designation = d.designation || '—';
@@ -5219,7 +5417,7 @@ export function printAppendix16Pdf(r) {
   const service = d.service || '—';
   const firstApptDate = d.firstAppointmentDate || '—';
   const department = d.department || r.department_name || '—';
-  const ministry = d.ministry || deptEndorsement.ministryName || 'Ministry of Public Administration';
+  const ministry = d.ministry || deptEndorsement.ministryName || '—';
 
   const dutyCoverName = d.dutyCoverName || '—';
   const dutyCoverDesignation = d.dutyCoverDesignation || '—';
@@ -5233,11 +5431,11 @@ export function printAppendix16Pdf(r) {
   const visitInstitution = d.visitInstitution || '—';
   const courseStartDate = d.courseStartDate || startDate;
   const courseEndDate = d.courseEndDate || endDate;
-  const prevTripReportSubmitted = d.prevTripReportSubmitted || 'N/A';
+  const prevTripReportSubmitted = d.prevTripReportSubmitted || '—';
 
-  const airfareFunding = d.airfareFunding || 'Government of Sri Lanka (GOSL)';
-  const maintenanceFunding = d.maintenanceFunding || 'Daily Subsistence Allowance (DSA)';
-  const fundingSource = d.fundingSource || 'Government Funds';
+  const airfareFunding = d.airfareFunding || '—';
+  const maintenanceFunding = d.maintenanceFunding || '—';
+  const fundingSource = d.fundingSource || '—';
 
   const travelHistory = Array.isArray(d.travelHistory) ? d.travelHistory : [];
   const appDate = d.applicationDate || r.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10);
@@ -5540,8 +5738,8 @@ export function printAppendix16Pdf(r) {
           ${hasDeptEndorsement ? `
             <div class="part-title" style="margin-top: 16px;">7. Head of Department Recommendation (දෙපාර්තමේන්තු ප්‍රධානියාගේ නිර්දේශය)</div>
             <p style="margin: 4px 0 8px 0; font-size: 10.5px; color: #334155;">
-              I certify that acting arrangements have been made and that no disciplinary inquiry is pending or contemplated against this officer. The official travel is recommended.<br />
-              <em>වැඩ ආවරණ විධිවිධාන යොදා ඇති බවත් කිසිදු විනය පරීක්ෂණයක් නොමැති බවත් සහතික කර නිර්දේශ කරමි.</em>
+              Acting arrangements: ${deptEndorsement.actingArrangementsCertified ? 'certified' : 'not certified'}. Disciplinary clearance: ${deptEndorsement.noDisciplinaryActionCertified ? 'certified' : 'not certified'}. Recommendation: ${deptEndorsement.recommendation === 'recommended' ? 'recommended' : deptEndorsement.recommendation === 'not_recommended' ? 'not recommended' : 'not recorded'}.<br />
+              <em>වැඩ ආවරණ සහ විනය නිෂ්කාශන තත්ත්වය ඉහත සටහන් කර ඇත.</em>
             </p>
             <div class="sig-row" style="margin-top: 10px;">
               <div>
@@ -5586,17 +5784,17 @@ export function printNoteSheetMinisterialPdf(r) {
 
   const refNo = r.id ? `FV-${String(r.id).padStart(4, '0')}` : 'FV-REF';
   let rawApplicantName = r.applicant_name || d.applicantName || d.fullName || '—';
-  let activeSalutation = (d.salutation || r.applicant_salutation || 'Mr.');
+  let activeSalutation = (d.salutation || r.applicant_salutation || '');
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
     activeSalutation = prefixMatch[1];
     rawApplicantName = rawApplicantName.slice(prefixMatch[0].length).trim();
   }
   const applicantName = rawApplicantName;
-  const applicantDisplayName = (rawApplicantName && rawApplicantName !== '—') ? `${activeSalutation} ${rawApplicantName}` : '—';
+  const applicantDisplayName = (rawApplicantName && rawApplicantName !== '—') ? `${activeSalutation ? `${activeSalutation} ` : ''}${rawApplicantName}` : '—';
   const designation = d.designation || r.designation || '—';
-  const department = d.department || r.department_name || 'Ministry of Civil Security';
-  const leaveType = r.leave_type || d.leave_type || 'Foreign Leave (විදේශ නිවාඩු)';
+  const department = d.department || r.department_name || '—';
+  const leaveType = r.leave_type || d.leave_type || '—';
   const leaveCategory = d.leaveCategory || '';
   const startDate = r.start_date || d.start_date || '—';
   const endDate = r.end_date || d.end_date || '—';
@@ -5620,40 +5818,8 @@ export function printNoteSheetMinisterialPdf(r) {
   // 3. Additional Secretary
   const adsClearance = clearances.find(c => c.role === 'additional_secretary');
   // 4. Secretary
-  const secClearance = clearances.find(c => c.role === 'secretary') || (d.secretaryApproval ? {
-    userName: d.secretaryApproval.name || 'වරුෂණ ශ්‍රී ධනපාල',
-    userDesignation: 'ලේකම් (Secretary)',
-    signature: d.secretaryApproval.signature,
-    remarks: d.secretaryApproval.remarks || '',
-    date: d.secretaryApproval.date || r.updated_at?.slice(0, 10)
-  } : (r.status === 'Approved' ? {
-    userName: 'වරුෂණ ශ්‍රී ධනපාල',
-    userDesignation: 'ලේකම් (Secretary)',
-    signature: null,
-    remarks: 'නිර්දේශ කර අනුමැතිය සඳහා ඉදිරිපත් කෙරේ.',
-    date: r.updated_at?.slice(0, 10) || ''
-  } : null));
-
-  // 5. Final Presidential Order
-  const presidentialDecision = d.presidentialDecision || (r.status === 'Approved' ? {
-    decision: 'approve',
-    decisionText: 'නිවාඩුව අනුමත කරමි',
-    userName: 'අතිගරු ජනාධිපතිතුමා',
-    userDesignation: 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය',
-    ministry: 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය',
-    signature: null,
-    date: r.updated_at?.slice(0, 10) || '',
-    remarks: ''
-  } : (r.status === 'Rejected' ? {
-    decision: 'reject',
-    decisionText: 'නිවාඩු අනුමත නොකරමි',
-    userName: 'අතිගරු ජනාධිපතිතුමා',
-    userDesignation: 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය',
-    ministry: 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය',
-    signature: null,
-    date: r.updated_at?.slice(0, 10) || '',
-    remarks: ''
-  } : null));
+  const secClearance = getRequestApproval(r, 'secretary');
+  const presidentialDecision = getRequestApproval(r, 'president');
 
   const currentDateStr = new Date().toLocaleDateString('en-GB');
 
@@ -6066,8 +6232,8 @@ export function printNoteSheetMinisterialPdf(r) {
         <div class="page-container">
           <!-- Government Header -->
           <div class="gov-header">
-            <div class="gov-top">Democratic Socialist Republic of Sri Lanka · Ministry of Civil Security</div>
-            <div class="gov-top-si">ශ්‍රී ලංකා ප්‍රජාතාන්ත්‍රික සමාජවාදී ජනරජය · සිවිල් ආරක්ෂක අමාත්‍යාංශය</div>
+            <div class="gov-top">Democratic Socialist Republic of Sri Lanka · ${d.ministry || d.department || r.department_name || '—'}</div>
+            <div class="gov-top-si">ශ්‍රී ලංකා ප්‍රජාතාන්ත්‍රික සමාජවාදී ජනරජය · ${d.ministry || d.department || r.department_name || '—'}</div>
             <h1 class="gov-title">අවසර පත්‍රිකාව (CLEARANCE NOTE SHEET)</h1>
             <div class="gov-sub">අමාත්‍යාංශ ලේකම් කාර්යාල නිල නිර්දේශය හා අමාත්‍ය ඉදිරිපත් කිරීම · MINISTERIAL SUBMISSION</div>
             <div style="font-size: 9.5px; color: #64748b; margin-top: 3px; font-style: italic;">
@@ -6206,8 +6372,8 @@ export function printNoteSheetMinisterialPdf(r) {
                   Secretary <span class="si-role">(අමාත්‍යාංශ ලේකම්)</span>
                 </div>
                 <div class="sig-details">
-                  <div><strong>Name:</strong> ${secClearance?.userName || 'වරුෂණ ශ්‍රී ධනපාල'}</div>
-                  <div><strong>Date:</strong> ${secClearance?.date || secClearance?.timestamp?.slice(0, 10) || (r.status === 'Approved' ? r.updated_at?.slice(0, 10) : '........................')}</div>
+                  <div><strong>Name:</strong> ${secClearance?.userName || '—'}</div>
+                  <div><strong>Date:</strong> ${secClearance?.date || secClearance?.timestamp?.slice(0, 10) || '........................'}</div>
                 </div>
                 ${secClearance?.remarks ? `<div class="sig-card-remarks"><strong>Minute:</strong> ${secClearance.remarks}</div>` : ''}
               </div>
@@ -6231,15 +6397,15 @@ export function printNoteSheetMinisterialPdf(r) {
 
             <div class="minister-sign-footer">
               <div class="minister-meta">
-                <div><strong>නම (Name):</strong> ${secClearance?.userName || 'වරුෂණ ශ්‍රී ධනපාල'}</div>
-                <div><strong>දිනය (Date):</strong> ${secClearance?.date || secClearance?.timestamp?.slice(0, 10) || (r.status === 'Approved' ? r.updated_at?.slice(0, 10) : '........................')}</div>
+                <div><strong>නම (Name):</strong> ${secClearance?.userName || '—'}</div>
+                <div><strong>දිනය (Date):</strong> ${secClearance?.date || secClearance?.timestamp?.slice(0, 10) || '........................'}</div>
               </div>
               <div class="minister-sign-block">
                 ${secClearance?.signature ? `<img src="${secClearance.signature}" style="max-height: 48px; max-width: 170px; display: block; margin: 0 auto 4px;" alt="Secretary Signature" />` : '<div style="height: 38px; border-bottom: 1px dotted #000; width: 170px; margin: 0 auto 4px;"></div>'}
                 <div style="border-top: 1px dotted #000; padding-top: 4px; font-weight: bold;">
                   (Name / Date / signature)<br>
                   <span style="font-size: 11px;">ලේකම්</span><br>
-                  <span style="font-size: 10px; font-weight: normal;">සිවිල් ආරක්ෂක අමාත්‍යාංශය</span>
+                  <span style="font-size: 10px; font-weight: normal;">${d.ministry || d.department || r.department_name || '—'}</span>
                 </div>
               </div>
             </div>
@@ -6253,12 +6419,12 @@ export function printNoteSheetMinisterialPdf(r) {
             </div>
 
             <div class="decision-options">
-              <div class="decision-badge-opt ${(presidentialDecision?.decision === 'approve' || (!presidentialDecision && r.status === 'Approved')) ? 'active-approve' : 'inactive'}">
-                <span style="font-size: 14px;">${(presidentialDecision?.decision === 'approve' || (!presidentialDecision && r.status === 'Approved')) ? '☑' : '☐'}</span>
+              <div class="decision-badge-opt ${presidentialDecision?.decision === 'approve' ? 'active-approve' : 'inactive'}">
+                <span style="font-size: 14px;">${presidentialDecision?.decision === 'approve' ? '☑' : '☐'}</span>
                 <span>"නිවාඩුව අනුමත කරමි"</span>
               </div>
-              <div class="decision-badge-opt ${(presidentialDecision?.decision === 'reject' || (!presidentialDecision && r.status === 'Rejected')) ? 'active-reject' : 'inactive'}">
-                <span style="font-size: 14px;">${(presidentialDecision?.decision === 'reject' || (!presidentialDecision && r.status === 'Rejected')) ? '☑' : '☐'}</span>
+              <div class="decision-badge-opt ${presidentialDecision?.decision === 'reject' ? 'active-reject' : 'inactive'}">
+                <span style="font-size: 14px;">${presidentialDecision?.decision === 'reject' ? '☑' : '☐'}</span>
                 <span>"නිවාඩු අනුමත නොකරමි"</span>
               </div>
             </div>
@@ -6271,14 +6437,14 @@ export function printNoteSheetMinisterialPdf(r) {
 
             <div class="presidential-sign-footer">
               <div style="font-size: 10px; line-height: 1.6; color: #1e293b;">
-                <div><strong>නම (Name):</strong> ${presidentialDecision?.userName || ((presidentialDecision || r.status === 'Approved') ? 'අතිගරු ජනාධිපතිතුමා' : '........................................')}</div>
-                <div><strong>දිනය (Date):</strong> ${presidentialDecision?.date || presidentialDecision?.timestamp?.slice(0, 10) || (r.status === 'Approved' ? r.updated_at?.slice(0, 10) : '........................')}</div>
+                <div><strong>නම (Name):</strong> ${presidentialDecision?.userName || '........................................'}</div>
+                <div><strong>දිනය (Date):</strong> ${presidentialDecision?.date || presidentialDecision?.timestamp?.slice(0, 10) || '........................'}</div>
               </div>
               <div style="text-align: center; font-size: 10px; line-height: 1.35;">
                 ${presidentialDecision?.signature ? `<img src="${presidentialDecision.signature}" style="max-height: 48px; max-width: 170px; display: block; margin: 0 auto 4px;" alt="President Signature" />` : '<div style="height: 36px; border-bottom: 1px dotted #000; width: 170px; margin: 0 auto 4px;"></div>'}
                 <div style="border-top: 1px dotted #000; padding-top: 4px; font-weight: bold;">
                   (Name / Date / signature)<br>
-                  <span style="font-size: 11px; color: #0f172a;">ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය</span>
+                  <span style="font-size: 11px; color: #0f172a;">${presidentialDecision?.userDesignation || presidentialDecision?.ministry || ''}</span>
                 </div>
               </div>
             </div>
@@ -6287,7 +6453,7 @@ export function printNoteSheetMinisterialPdf(r) {
           <!-- Certified Government Record Footer -->
           <div class="cert-footer">
             <div>
-              <strong>Certified Government Record:</strong> Foreign Visits & Official Leave Portal · Ministry of Civil Security<br>
+              <strong>Certified Government Record:</strong> Foreign Visits & Official Leave Portal · ${d.ministry || d.department || r.department_name || '—'}<br>
               Official Note Sheet & Ministerial Submission · Est. Code Chapter XII
             </div>
             <div style="text-align: right;">
@@ -6335,52 +6501,44 @@ export function printDepartmentHeadLetterPdf(r) {
     return;
   }
 
-  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || 'Sri Lanka Telecom and its Subsidiaries and Allied Institutions';
+  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || '—';
 
-  const rawMinistry = endorsement.ministryName || d.ministry || 'Technology';
+  const rawMinistry = endorsement.ministryName || d.ministry || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
 
   let rawApplicantName = r.applicant_name || d.applicantName || d.fullName || '........................................................................';
   let activeSalutation = (endorsement.officerSalutation && endorsement.officerSalutation !== 'Mr./Mrs./Miss')
     ? endorsement.officerSalutation
-    : (r.applicant_salutation || d.salutation || 'Mr.');
+    : (r.applicant_salutation || d.salutation || '');
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
     activeSalutation = prefixMatch[1];
     rawApplicantName = rawApplicantName.slice(prefixMatch[0].length).trim();
   }
 
-  const refNo = endorsement.myNo || d.deptRefNo || (r.id ? `${(r.department_name || d.department || 'SLT').slice(0, 4).toUpperCase()}/LV/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
-  const recommendation = endorsement.recommendation || (r.status !== 'Pending Department Head Approval' ? 'recommended' : '');
-  const pmPermission = endorsement.primeMinisterPermission || 'obtained';
-  const date = endorsement.date || (r.status !== 'Pending Department Head Approval' ? r.created_at?.slice(0, 10) : '...........................');
+  const refNo = endorsement.myNo || d.deptRefNo || (r.id ? `FV/LV/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
+  const recommendation = endorsement.recommendation || '';
+  const pmPermission = endorsement.primeMinisterPermission || '';
+  const date = endorsement.date || '...........................';
   const signature = endorsement.signature;
   const headName = endorsement.completedBy?.name || d.forwardedDepartment?.headName || (r.status !== 'Pending Department Head Approval' ? 'Head of Department' : '');
   const headDesignation = endorsement.completedBy?.designation || d.forwardedDepartment?.headDesignation || 'Head of Department / Institution';
   const remarks = endorsement.remarks || '';
 
   // Secretary data
-  const clearances = Array.isArray(d.secretariatClearances) ? d.secretariatClearances : [];
-  const secretaryClearance = clearances.find(c => c.role === 'secretary' || c.decision === 'approve') || d.secretaryApproval || (r.status === 'Approved' ? {
-    userName: 'වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)',
-    userDesignation: 'ලේකම් (Secretary)',
-    ministryName: cleanMinistryName,
-    date: r.updated_at?.slice(0, 10) || ''
-  } : null);
-
-  const secRefNo = secretaryClearance?.myNo || (r.id ? `${cleanMinistryName.slice(0, 3).toUpperCase()}/SEC/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
-  const secName = secretaryClearance?.userName || secretaryClearance?.signatoryName || (r.status === 'Approved' ? 'වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)' : '');
+  const secretaryClearance = getRequestApproval(r, 'secretary');
+  const secRefNo = secretaryClearance?.myNo || '...........................';
+  const secName = secretaryClearance?.userName || secretaryClearance?.signatoryName || '';
   const secSignature = secretaryClearance?.signature;
-  const secDate = secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || (r.status === 'Approved' ? r.updated_at?.slice(0, 10) : '...........................');
-  const isSecretaryApproved = r.status === 'Approved' || r.status === 'Pending Presidential Approval' || secretaryClearance?.decision === 'approve';
-  const isSecretaryRejected = r.status === 'Rejected' || secretaryClearance?.decision === 'reject';
+  const secDate = secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || '...........................';
+  const isSecretaryApproved = secretaryClearance?.decision === 'approve';
+  const isSecretaryRejected = secretaryClearance?.decision === 'reject';
   const hasSecretaryCompleted = Boolean(
-    d.secretaryApproval?.signature ||
-    d.secretaryApproval?.signatoryName ||
-    d.secretaryApproval?.letterNumber ||
-    d.secretaryApproval?.signedAt ||
-    clearances.some(c => (c.role === 'secretary' || c.role === 'authorized_official') && (c.signature || c.decision)) ||
-    (r.status === 'Approved' || r.status === 'Pending Presidential Approval')
+    secretaryClearance?.signature ||
+    secretaryClearance?.signatoryName ||
+    secretaryClearance?.letterNumber ||
+    secretaryClearance?.signedAt ||
+    secretaryClearance?.decision
   );
 
   printWin.document.write(`
@@ -6675,9 +6833,9 @@ export function printDepartmentHeadLetterPdf(r) {
               <div class="clause-num">1</div>
               <div class="clause-body">
                 forward herewith two copies of the leave application of<br />
-                ${activeSalutation} <span class="applicant-line"><u>${rawApplicantName}</u></span>. I certify that
-                acting arrangement have been made and that there is no disciplinary
-                action pending or contemplated against this officer.
+                ${activeSalutation ? `${activeSalutation} ` : ''}<span class="applicant-line"><u>${rawApplicantName}</u></span>.
+                Acting arrangements: ${deptEndorsement.actingArrangementsCertified ? 'certified' : 'not certified'}.
+                Disciplinary clearance: ${deptEndorsement.noDisciplinaryActionCertified ? 'certified' : 'not certified'}.
               </div>
             </div>
 
@@ -6685,7 +6843,7 @@ export function printDepartmentHeadLetterPdf(r) {
             <div class="clause-row">
               <div class="clause-num">2</div>
               <div class="clause-body">
-                Prime Minister’s permission has been obtained in terms of Chapter XV -10:1 of the Establishments code. ${pmPermission === 'obtained' ? '<strong style="color: #166534; font-size: 13.5px; margin-left: 6px;">(Obtained / ලබාගෙන ඇත)</strong>' : ''}
+                ${pmPermission === 'obtained' ? 'Prime Minister’s permission has been obtained in terms of Chapter XV -10:1 of the Establishments Code.' : pmPermission === 'not_applicable' ? 'Prime Minister permission is recorded as not applicable under Chapter XV -10:1.' : 'Prime Minister permission status has not been recorded.'}
               </div>
             </div>
 
@@ -6832,14 +6990,13 @@ export const printHeadOfDepartmentLetterPdf = printDepartmentHeadLetterPdf;
 export function printSecretaryApprovalLetterPdf(r) {
   if (!r) return;
   const d = r.details || (r.applicant_name ? r : {});
-  const clearances = Array.isArray(d.secretariatClearances) ? d.secretariatClearances : [];
+  const secretaryApproval = getRequestApproval(r, 'secretary');
   const isCompleted = Boolean(
-    d.secretaryApproval?.signature ||
-    d.secretaryApproval?.signatoryName ||
-    d.secretaryApproval?.letterNumber ||
-    d.secretaryApproval?.signedAt ||
-    clearances.some(c => (c.role === 'secretary' || c.role === 'authorized_official') && (c.signature || c.decision)) ||
-    (r.status === 'Approved' || r.status === 'Pending Presidential Approval')
+    secretaryApproval?.signature ||
+    secretaryApproval?.signatoryName ||
+    secretaryApproval?.letterNumber ||
+    secretaryApproval?.signedAt ||
+    secretaryApproval?.decision
   );
   if (!isCompleted) {
     alert('අමාත්‍යාංශ ලේකම්වරයා (Ministry Secretary) විසින් මෙම නිවාඩු අනුමත ලිපිය තවමත් සම්පූර්ණ කර අත්සන් කර නොමැති බැවින් බැලීමට හෝ බාගත කිරීමට නොහැක.\n\nThis letter has not been completed and signed by the Ministry Secretary yet and cannot be viewed or downloaded.');
@@ -6852,27 +7009,21 @@ export function printSecretaryApprovalLetterPdf(r) {
   }
 
   const endorsement = d.departmentHeadEndorsement || {};
-  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || 'Sri Lanka Telecom and its Subsidiaries and Allied Institutions';
-  const rawMinistry = endorsement.ministryName || d.ministry || 'Technology';
+  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || '—';
+  const rawMinistry = endorsement.ministryName || d.ministry || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
 
-  const secretaryClearance = clearances.find(c => c.role === 'secretary' || c.decision === 'approve') || d.secretaryApproval || (r.status === 'Approved' ? {
-    userName: 'වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)',
-    userDesignation: 'ලේකම් (Secretary)',
-    ministryName: cleanMinistryName,
-    date: r.updated_at?.slice(0, 10) || ''
-  } : null);
-
-  const secRefNo = secretaryClearance?.myNo || (r.id ? `${cleanMinistryName.slice(0, 3).toUpperCase()}/SEC/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
+  const secretaryClearance = getRequestApproval(r, 'secretary');
+  const secRefNo = secretaryClearance?.myNo || '...........................';
   const headName = endorsement.completedBy?.name || d.forwardedDepartment?.headName || (r.status !== 'Pending Department Head Approval' ? 'Head of Department' : '');
   const headDesignation = endorsement.completedBy?.designation || d.forwardedDepartment?.headDesignation || 'Head of Department / Institution';
   const applicantName = r.applicant_name || d.applicantName || d.fullName || '—';
 
-  const isSecretaryApproved = r.status === 'Approved' || r.status === 'Pending Presidential Approval' || secretaryClearance?.decision === 'approve';
-  const isSecretaryRejected = r.status === 'Rejected' || secretaryClearance?.decision === 'reject';
-  const secDate = secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || (r.status === 'Approved' ? r.updated_at?.slice(0, 10) : '...........................');
+  const isSecretaryApproved = secretaryClearance?.decision === 'approve';
+  const isSecretaryRejected = secretaryClearance?.decision === 'reject';
+  const secDate = secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || '...........................';
   const secSignature = secretaryClearance?.signature;
-  const secName = secretaryClearance?.userName || secretaryClearance?.signatoryName || (r.status === 'Approved' ? 'වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)' : '');
+  const secName = secretaryClearance?.userName || secretaryClearance?.signatoryName || '';
 
   printWin.document.write(`
     <!DOCTYPE html>
@@ -7635,7 +7786,11 @@ export function OfficerAssessmentSection({ request, user, language = 'en', token
             {request.details?.departmentHeadEndorsement ? (
               <div style={{ marginTop: '6px', padding: '8px 10px', background: '#ecfdf5', borderRadius: '6px', border: '1px solid #a7f3d0', fontSize: '11px', color: '#065f46' }}>
                 <strong>{language === 'si' ? 'ආයතන ප්‍රධානී නිර්දේශ ලිපිය (Est. Code XV 10:1):' : 'Head of Department Clearance (Est. Code XV 10:1):'}</strong>{' '}
-                {request.details.departmentHeadEndorsement.recommendation === 'recommended' ? (language === 'si' ? 'නිවාඩු නිර්දේශ කර ඇත' : 'Leave Recommended') : (language === 'si' ? 'නිර්දේශ කර නැත' : 'Not Recommended')}{' '}
+                {request.details.departmentHeadEndorsement.recommendation === 'recommended'
+                  ? (language === 'si' ? 'නිවාඩු නිර්දේශ කර ඇත' : 'Leave Recommended')
+                  : request.details.departmentHeadEndorsement.recommendation === 'not_recommended'
+                    ? (language === 'si' ? 'නිර්දේශ කර නැත' : 'Not Recommended')
+                    : (language === 'si' ? 'නිර්දේශය සටහන් කර නැත' : 'Recommendation Not Recorded')}{' '}
                 · <span>{request.details.departmentHeadEndorsement.myNo}</span>
                 {request.details.departmentHeadEndorsement.completedBy?.name && (
                   <span style={{ display: 'block', fontSize: '10.5px', color: '#047857', marginTop: '2px' }}>
@@ -7822,21 +7977,21 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
     `${(request.department_name || request.details?.forwardedDepartment?.name || 'DEPT').slice(0, 4).toUpperCase()}/LV/${new Date().getFullYear()}/FV-${String(request.id).padStart(4, '0')}`;
 
   const [myNo, setMyNo] = useState(defaultRefNo);
-  const [ministryName, setMinistryName] = useState(existingEndorsement?.ministryName || 'Technology');
+  const [ministryName, setMinistryName] = useState(existingEndorsement?.ministryName || request.details?.ministry || '');
   const [officerSalutation, setOfficerSalutation] = useState(
-    existingEndorsement?.officerSalutation || request.applicant_salutation || request.details?.salutation || 'Mr.'
+    existingEndorsement?.officerSalutation || request.applicant_salutation || request.details?.salutation || ''
   );
   const [actingArrangementsCertified, setActingArrangementsCertified] = useState(
-    existingEndorsement ? Boolean(existingEndorsement.actingArrangementsCertified) : true
+    existingEndorsement ? Boolean(existingEndorsement.actingArrangementsCertified) : false
   );
   const [noDisciplinaryActionCertified, setNoDisciplinaryActionCertified] = useState(
-    existingEndorsement ? Boolean(existingEndorsement.noDisciplinaryActionCertified) : true
+    existingEndorsement ? Boolean(existingEndorsement.noDisciplinaryActionCertified) : false
   );
   const [primeMinisterPermission, setPrimeMinisterPermission] = useState(
-    existingEndorsement?.primeMinisterPermission || 'obtained'
+    existingEndorsement?.primeMinisterPermission || ''
   );
   const [recommendation, setRecommendation] = useState(
-    existingEndorsement?.recommendation || 'recommended'
+    existingEndorsement?.recommendation || ''
   );
   const [remarks, setRemarks] = useState(existingEndorsement?.remarks || '');
   const [date, setDate] = useState(existingEndorsement?.date || new Date().toISOString().slice(0, 10));
@@ -7846,26 +8001,20 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  const applicantName = request.applicant_name || request.details?.fullName || 'Applicant Officer';
+  const applicantName = request.applicant_name || request.details?.fullName || '—';
   const headOfficialName = user?.name || request.details?.forwardedDepartment?.headName || 'Head of Department';
   const headOfficialDesignation = user?.designation || request.details?.forwardedDepartment?.headDesignation || 'Head of Department / Institution';
   const headInstitution = request.department_name || request.details?.forwardedDepartment?.name || user?.department_name || 'Institution';
 
-  const clearances = Array.isArray(request?.details?.secretariatClearances) ? request.details.secretariatClearances : [];
-  const secretaryClearance = clearances.find(c => c.role === 'secretary' || c.decision === 'approve') || request?.details?.secretaryApproval || (request.status === 'Approved' ? {
-    userName: 'වරුෂණ ශ්‍රී ධනපාල',
-    userDesignation: 'ලේකම් (Secretary), සිවිල් ආරක්ෂක අමාත්‍යාංශය',
-    ministryName: 'සිවිල් ආරක්ෂක අමාත්‍යාංශය',
-    date: request.updated_at?.slice(0, 10) || ''
-  } : null);
-  const isSecretaryDecided = Boolean(secretaryClearance || request.status === 'Approved' || request.status === 'Pending Presidential Approval');
-  const isSecretaryApproved = request.status === 'Approved' || request.status === 'Pending Presidential Approval' || secretaryClearance?.decision === 'approve';
-  const isSecretaryRejected = request.status === 'Rejected' || secretaryClearance?.decision === 'reject';
-  const secRefNo = secretaryClearance?.myNo || (request.id ? `MCS/SEC/${new Date().getFullYear()}/FV-${String(request.id).padStart(4, '0')}` : '...........................');
-  const secName = secretaryClearance?.userName || secretaryClearance?.signatoryName || (request.status === 'Approved' ? 'වරුෂණ ශ්‍රී ධනපාල' : '');
+  const secretaryClearance = getRequestApproval(request, 'secretary');
+  const isSecretaryDecided = Boolean(secretaryClearance);
+  const isSecretaryApproved = secretaryClearance?.decision === 'approve';
+  const isSecretaryRejected = secretaryClearance?.decision === 'reject';
+  const secRefNo = secretaryClearance?.myNo || '...........................';
+  const secName = secretaryClearance?.userName || secretaryClearance?.signatoryName || '';
   const secSignature = secretaryClearance?.signature;
-  const secDate = secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || (request.status === 'Approved' ? request.updated_at?.slice(0, 10) : '...........................');
-  const secMinistry = secretaryClearance?.ministryName || existingEndorsement?.ministryName || 'Civil Security';
+  const secDate = secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || '...........................';
+  const secMinistry = secretaryClearance?.ministryName || secretaryClearance?.ministry || existingEndorsement?.ministryName || request.details?.ministry || '';
 
   async function handleSubmit(actionType = 'forward_reviewer') {
     setError('');
@@ -7873,6 +8022,21 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
 
     if (!signature || !signature.trim()) {
       setError(language === 'si' ? 'කරුණාකර ආයතන ප්‍රධානියාගේ ඩිජිටල් අත්සන ඇතුළත් කරන්න.' : 'Please add your digital signature as Head of Department.');
+      return;
+    }
+
+    if (!officerSalutation) {
+      setError(language === 'si' ? 'කරුණාකර නිලධාරියාගේ ගෞරව නාමය තෝරන්න.' : 'Please select the officer salutation.');
+      return;
+    }
+
+    if (!recommendation) {
+      setError(language === 'si' ? 'කරුණාකර නිවාඩු නිර්දේශය තෝරන්න.' : 'Please select a leave recommendation.');
+      return;
+    }
+
+    if (!primeMinisterPermission) {
+      setError(language === 'si' ? 'කරුණාකර අග්‍රාමාත්‍ය අවසරය අදාළද යන්න තෝරන්න.' : 'Please select the Prime Minister permission status.');
       return;
     }
 
@@ -8029,35 +8193,35 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
           {/* Paragraph 1 */}
           <div className="dept-clause-block" style={{ marginBottom: '16px', background: '#faf5ff', padding: '12px 14px', borderRadius: '6px', borderLeft: '3px solid #7c3aed' }}>
             <div style={{ fontSize: '11px', lineHeight: 1.6, color: '#1e293b' }}>
-              <strong>1. {applicantName}</strong> {language === 'si' ? 'මහතාගේ/මහත්මියගේ නිවාඩු ඉල්ලුම් පත්‍රයේ පිටපත් දෙකක් මේ සමග ඉදිරිපත් කරමි. මේ නිලධාරියාගේ/නිලධාරිනියගේ වැඩ බැලීම සඳහා වැඩ පිළිවෙලක් යොදා ඇති බවත්, ඔහුට/ඇයට විරුද්ධව විනයානුකූල ක්‍රියා මාර්ගයක් දැනට පවත්වන්නේවත්, එසේ විනයානුකූල ක්‍රියා මාර්ගයක් ගැනීමට අදහස් කර ඇත්තේවත් නැති බව සහතික කරමි.' : 'මහතාගේ/මහත්මියගේ නිවාඩු ඉල්ලුම් පත්‍රයේ පිටපත් දෙකක් මේ සමග ඉදිරිපත් කරමි. මේ නිලධාරියාගේ/නිලධාරිනියගේ වැඩ බැලීම සඳහා වැඩ පිළිවෙලක් යොදා ඇති බවත්, ඔහුට/ඇයට විරුද්ධව විනයානුකූල ක්‍රියා මාර්ගයක් දැනට පවත්වන්නේවත්, එසේ විනයානුකූල ක්‍රියා මාර්ගයක් ගැනීමට අදහස් කර ඇත්තේවත් නැති බව සහතික කරමි.'}
+              <strong>1. {applicantName}</strong> {language === 'si' ? 'නිවාඩු ඉල්ලුම් පත්‍රයේ පිටපත් දෙකක් මේ සමග ඉදිරිපත් කරමි.' : 'Two copies of the leave application are forwarded herewith.'}
             </div>
             <div style={{ fontSize: '10px', color: '#64748b', marginTop: '6px', fontStyle: 'italic' }}>
-              "I forward herewith two copies of the leave application of {applicantName}. I certify that acting arrangements have been made and that there is no disciplinary action pending or contemplated against this officer."
+              Acting arrangements: {existingEndorsement.actingArrangementsCertified ? 'certified' : 'not certified'}; disciplinary clearance: {existingEndorsement.noDisciplinaryActionCertified ? 'certified' : 'not certified'}.
             </div>
-            <div style={{ marginTop: '8px', display: 'flex', alignItems: 'center', gap: '6px', color: '#15803d', fontSize: '10.5px', fontWeight: 600 }}>
-              <CheckCircle2 size={14} />
-              <span>{language === 'si' ? 'වැඩ බැලීම සහ විනය නිෂ්කාශනය ආයතන ප්‍රධානියා විසින් තහවුරු කරන ලදී' : 'Acting arrangements & disciplinary clearance certified'}</span>
+            <div style={{ marginTop: '8px', display: 'flex', alignItems: 'center', gap: '6px', color: existingEndorsement.actingArrangementsCertified && existingEndorsement.noDisciplinaryActionCertified ? '#15803d' : '#b45309', fontSize: '10.5px', fontWeight: 600 }}>
+              {existingEndorsement.actingArrangementsCertified && existingEndorsement.noDisciplinaryActionCertified && <CheckCircle2 size={14} />}
+              <span>{language === 'si' ? 'වැඩ බැලීම සහ විනය නිෂ්කාශන තත්ත්වය ඉහත සටහන් කර ඇත' : 'Certification status is recorded above'}</span>
             </div>
           </div>
 
           {/* Paragraph 2 */}
           <div className="dept-clause-block" style={{ marginBottom: '16px', padding: '10px 14px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
             <div style={{ fontSize: '11px', color: '#1e293b' }}>
-              <strong>2.</strong> ආයතන සංග්‍රහයේ XV වැනි පරිච්ඡේදයේ 10: 1 වැනි වගන්තිය යටතේ අග්‍රාමාත්‍යවරයාගේ අවසරය ලබා ගෙන තිබේ.
+              <strong>2.</strong> ආයතන සංග්‍රහයේ XV වැනි පරිච්ඡේදයේ 10: 1 වැනි වගන්තිය යටතේ අග්‍රාමාත්‍ය අවසර තත්ත්වය.
             </div>
             <div style={{ fontSize: '10px', color: '#64748b', marginTop: '3px' }}>
               தாபනக் கோவையின் XV ஆம் அத்தியாயத்தின் 10.1 ஆம் பிரிவின் பிரகாரம் பிரதம அமைச்சரின் அனுமதி பெறப்பட்டுள்ளது.
             </div>
             <div style={{ fontSize: '10px', color: '#64748b', fontStyle: 'italic' }}>
-              Prime Minister's permission has been obtained in terms of Chapter XV - 10: 1 of the Establishments Code.
+              Prime Minister permission status under Chapter XV - 10: 1 of the Establishments Code.
             </div>
             <div style={{ marginTop: '6px', fontSize: '11px', fontWeight: 700, color: '#0369a1' }}>
-              Status: {existingEndorsement.primeMinisterPermission === 'obtained' ? 'Obtained / ලබා ගෙන තිබේ' : 'Not Applicable / අදාළ නොවේ (Below Head of Dept / Standard leave)'}
+              Status: {existingEndorsement.primeMinisterPermission === 'obtained' ? 'Obtained / ලබා ගෙන තිබේ' : existingEndorsement.primeMinisterPermission === 'not_applicable' ? 'Not Applicable / අදාළ නොවේ' : 'Not recorded / සටහන් කර නැත'}
             </div>
           </div>
 
           {/* Paragraph 3 */}
-          <div className="dept-clause-block" style={{ marginBottom: '16px', padding: '12px 14px', background: existingEndorsement.recommendation === 'recommended' ? '#f0fdf4' : '#fef2f2', borderRadius: '6px', border: `1px solid ${existingEndorsement.recommendation === 'recommended' ? '#86efac' : '#fca5a5'}` }}>
+          <div className="dept-clause-block" style={{ marginBottom: '16px', padding: '12px 14px', background: existingEndorsement.recommendation === 'recommended' ? '#f0fdf4' : (existingEndorsement.recommendation === 'not_recommended' ? '#fef2f2' : '#f8fafc'), borderRadius: '6px', border: `1px solid ${existingEndorsement.recommendation === 'recommended' ? '#86efac' : (existingEndorsement.recommendation === 'not_recommended' ? '#fca5a5' : '#cbd5e1')}` }}>
             <div style={{ fontSize: '11px', color: '#1e293b' }}>
               <strong>3.</strong> නිවාඩු නිර්දේශ කරමි / නො කරමි * · விடுதலையை விதந்துரைக்கிறேன் / விதந்துரைக்கவில்லை * · Leave is recommended / not recommended. *
             </div>
@@ -8071,13 +8235,15 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
                 fontSize: '11px',
                 fontWeight: 800,
                 letterSpacing: '0.4px',
-                background: existingEndorsement.recommendation === 'recommended' ? '#dcfce7' : '#fee2e2',
-                color: existingEndorsement.recommendation === 'recommended' ? '#15803d' : '#b91c1c'
+                background: existingEndorsement.recommendation === 'recommended' ? '#dcfce7' : (existingEndorsement.recommendation === 'not_recommended' ? '#fee2e2' : '#f1f5f9'),
+                color: existingEndorsement.recommendation === 'recommended' ? '#15803d' : (existingEndorsement.recommendation === 'not_recommended' ? '#b91c1c' : '#475569')
               }}>
-                {existingEndorsement.recommendation === 'recommended' ? <CheckCircle2 size={14} /> : <X size={14} />}
+                {existingEndorsement.recommendation === 'recommended' ? <CheckCircle2 size={14} /> : existingEndorsement.recommendation === 'not_recommended' ? <X size={14} /> : null}
                 {existingEndorsement.recommendation === 'recommended'
                   ? (language === 'si' ? 'නිවාඩු නිර්දේශ කරමි (LEAVE IS RECOMMENDED)' : 'LEAVE IS RECOMMENDED')
-                  : (language === 'si' ? 'නිවාඩු නිර්දේශ නොකරමි (LEAVE IS NOT RECOMMENDED)' : 'LEAVE IS NOT RECOMMENDED')}
+                  : existingEndorsement.recommendation === 'not_recommended'
+                    ? (language === 'si' ? 'නිවාඩු නිර්දේශ නොකරමි (LEAVE IS NOT RECOMMENDED)' : 'LEAVE IS NOT RECOMMENDED')
+                    : (language === 'si' ? 'නිර්දේශය සටහන් කර නැත' : 'RECOMMENDATION NOT RECORDED')}
               </span>
             </div>
             {existingEndorsement.remarks && (
@@ -8303,7 +8469,7 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
                   required
                   value={ministryName}
                   onChange={(e) => setMinistryName(e.target.value)}
-                  placeholder="e.g. Technology"
+                  placeholder="Enter ministry name"
                   style={{ flex: 1, height: '32px', fontSize: '11.5px', padding: '0 8px', borderRadius: '4px', border: '1px solid #cbd5e1' }}
                 />
                 <span style={{ fontSize: '11px', color: '#64748b' }}>
@@ -8321,7 +8487,7 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
                 required
                 value={myNo}
                 onChange={(e) => setMyNo(e.target.value)}
-                placeholder="e.g. SLT/LV/2026/042"
+                placeholder="Enter reference number"
                 style={{ width: '100%', height: '32px', fontSize: '11.5px', padding: '0 8px', borderRadius: '4px', border: '1px solid #cbd5e1' }}
               />
             </div>
@@ -8339,9 +8505,11 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
               <select
                 value={officerSalutation}
                 onChange={(e) => setOfficerSalutation(e.target.value)}
+                required
                 className="form-select form-select-sm"
                 style={{ width: 'auto', minWidth: '135px' }}
               >
+                <option value="">{language === 'si' ? 'තෝරන්න' : 'Select'}</option>
                 <option value="Mr.">{language === 'si' ? 'Mr. (මයා)' : 'Mr.'}</option>
                 <option value="Mrs.">{language === 'si' ? 'Mrs. (මිය)' : 'Mrs.'}</option>
                 <option value="Miss">{language === 'si' ? 'Miss (මෙනවිය)' : 'Miss'}</option>
@@ -8378,13 +8546,13 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
           {/* PARAGRAPH 2: Est. Code XV 10:1 Prime Minister Permission */}
           <div style={{ marginBottom: '16px', padding: '12px 14px', background: '#f8fafc', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
             <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#0f172a', marginBottom: '4px' }}>
-              2. {language === 'si' ? 'ආයතන සංග්‍රහයේ XV පරිච්ඡේදයේ 10:1 වගන්තිය (අග්‍රාමාත්‍යවරයාගේ අවසරය)' : 'Establishments Code Chapter XV - 10:1 (Prime Minister’s Permission)'}
+              2. {language === 'si' ? 'ආයතන සංග්‍රහයේ XV පරිච්ඡේදයේ 10:1 වගන්තිය (අග්‍රාමාත්‍යවරයාගේ අවසර තත්ත්වය)' : 'Establishments Code Chapter XV - 10:1 (Prime Minister’s Permission Status)'}
             </div>
             <div style={{ fontSize: '11px', color: '#1e293b', marginBottom: '3px' }}>
-              ආයතන සංග්‍රහයේ XV වැනි පරිච්ඡේදයේ 10: 1 වැනි වගන්තිය යටතේ අග්‍රාමාත්‍යවරයාගේ අවසරය ලබා ගෙන තිබේ.
+              ආයතන සංග්‍රහයේ XV වැනි පරිච්ඡේදයේ 10: 1 වැනි වගන්තිය යටතේ අග්‍රාමාත්‍ය අවසර තත්ත්වය.
             </div>
             <div style={{ fontSize: '10px', color: '#64748b', fontStyle: 'italic', marginBottom: '8px' }}>
-              "Prime Minister's permission has been obtained in terms of Chapter XV - 10: 1 of the Establishments Code."
+              "Prime Minister permission status under Chapter XV - 10: 1 of the Establishments Code."
             </div>
 
             <div style={{ display: 'flex', gap: '16px' }}>
@@ -8413,7 +8581,7 @@ export function DepartmentHeadEndorsementSection({ request, user, language = 'en
           </div>
 
           {/* PARAGRAPH 3: Recommendation Selection */}
-          <div style={{ marginBottom: '16px', padding: '14px', background: recommendation === 'recommended' ? '#f0fdf4' : '#fef2f2', borderRadius: '6px', border: `1.5px solid ${recommendation === 'recommended' ? '#86efac' : '#fca5a5'}` }}>
+          <div style={{ marginBottom: '16px', padding: '14px',           background: recommendation === 'recommended' ? '#f0fdf4' : (recommendation === 'not_recommended' ? '#fef2f2' : '#f8fafc'), borderRadius: '6px', border: `1.5px solid ${recommendation === 'recommended' ? '#86efac' : '#fca5a5'}` }}>
             <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>
               3. {language === 'si' ? 'නිවාඩු නිර්දේශය (Leave Recommendation) *' : '3. Leave Recommendation *'}
             </div>
@@ -8766,19 +8934,20 @@ export function SecretariatMinuteTrailSection({ request, user, language = 'en', 
     });
   }
 
-  // If approved and secretaryApproval exists in details but not yet in clearances array:
-  if (request?.status === 'Approved' && !allClearances.some(c => c.role === 'secretary' || c.decision === 'approve') && request?.details?.secretaryApproval) {
+  const secretaryApproval = getRequestApproval(request, 'secretary');
+  if (secretaryApproval && !allClearances.some(c => c.role === 'secretary')) {
     allClearances.push({
+      ...secretaryApproval,
       role: 'secretary',
       title: 'Ministry Secretary',
       titleSi: 'අමාත්‍යාංශ ලේකම්',
-      userName: request.details.secretaryApproval.signatoryName || 'වරුෂණ ශ්‍රී ධනපාල',
-      userDesignation: 'ලේකම් (Secretary), සිවිල් ආරක්ෂක අමාත්‍යාංශය',
-      ministryName: 'සිවිල් ආරක්ෂක අමාත්‍යාංශය',
-      signature: request.details.secretaryApproval.signature,
-      remarks: request.details.secretaryApproval.remarks || '',
-      date: request.details.secretaryApproval.date || request.details.secretaryApproval.timestamp?.slice(0, 10),
-      decision: 'approve'
+      userName: secretaryApproval.userName || secretaryApproval.signatoryName || '',
+      userDesignation: secretaryApproval.userDesignation || 'Ministry Secretary',
+      ministryName: secretaryApproval.ministryName || secretaryApproval.ministry || request.details?.ministry || '',
+      signature: secretaryApproval.signature || null,
+      remarks: secretaryApproval.remarks || '',
+      date: secretaryApproval.date || secretaryApproval.timestamp?.slice(0, 10) || '',
+      decision: secretaryApproval.decision
     });
   }
 
@@ -8795,8 +8964,8 @@ export function SecretariatMinuteTrailSection({ request, user, language = 'en', 
             <Landmark size={18} style={{ color: '#0284c7' }} />
             <span>
               {language === 'si'
-                ? 'සටහන් පත්‍රිකාව (Official Note Sheet) · සිවිල් ආරක්ෂක අමාත්‍යාංශය'
-                : 'Official Note Sheet · Ministry of Civil Security'}
+                ? `සටහන් පත්‍රිකාව (Official Note Sheet) · ${request.details?.ministry || request.department_name || 'අමාත්‍යාංශය'}`
+                : `Official Note Sheet · ${request.details?.ministry || request.department_name || 'Ministry'}`}
             </span>
           </h3>
           <p style={{ margin: '3px 0 0', fontSize: '11px', color: '#64748b' }}>
@@ -8868,7 +9037,7 @@ export function SecretariatMinuteTrailSection({ request, user, language = 'en', 
         <div style={{ marginTop: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
           {allClearances.map((c, idx) => {
             const isSubjectOfficer = c.role === 'reviewer';
-            const isSecretaryApproval = c.role === 'secretary' || c.decision === 'approve';
+            const isSecretaryApproval = c.role === 'secretary';
             const isIntermediateOfficer = !isSubjectOfficer && !isSecretaryApproval;
             const isReturnOrReject = c.decision === 'return' || c.decision === 'reject';
 
@@ -9321,7 +9490,7 @@ export function SecretariatMinuteTrailSection({ request, user, language = 'en', 
                       ලේකම්
                     </div>
                     <div style={{ fontSize: '10.5px', color: '#166534' }}>
-                      සිවිල් ආරක්ෂක අමාත්‍යාංශය
+                      {c.ministryName || c.ministry || request.details?.ministry || request.department_name || ''}
                     </div>
                   </div>
                 </div>
@@ -9466,9 +9635,9 @@ export function SecretariatMinuteTrailSection({ request, user, language = 'en', 
                   <strong>{language === 'si' ? 'අත්සන් කරන දිනය:' : 'Date:'}</strong> {new Date().toISOString().slice(0, 10)}
                 </div>
                 <div style={{ textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
-                  <div>{user?.name || 'Varushana Sri Dhanapala'}</div>
+                  <div>{user?.name || ''}</div>
                   <div style={{ color: '#15803d' }}>ලේකම්</div>
-                  <div style={{ fontSize: '10.5px', color: '#64748b' }}>සිවිල් ආරක්ෂක අමාත්‍යාංශය</div>
+                  <div style={{ fontSize: '10.5px', color: '#64748b' }}>{user?.ministry_name || user?.department_name || request.details?.ministry || request.department_name || ''}</div>
                 </div>
               </div>
             ) : (
@@ -9620,16 +9789,16 @@ export function SecretariatMinuteTrailSection({ request, user, language = 'en', 
 export function PresidentialOrderSection({ request, user, language = 'en', token, onSaved }) {
   const isPresident = user?.role === 'president';
   const isAdmin = user?.role === 'admin';
-  const existingDecision = request?.details?.presidentialDecision;
+  const existingDecision = getRequestApproval(request, 'president');
   const isAlreadyDecided = Boolean(existingDecision);
 
   // Can the current user act?
   // President or Admin can act if not yet decided and application has been submitted by Secretary (or pending presidential approval)
   const isPendingPresidential = request?.status === 'Pending Presidential Approval';
-  const hasSecretaryEndorsement = Boolean(request?.details?.secretaryApproval || request?.details?.secretariatClearances?.some(c => c.role === 'secretary'));
+  const hasSecretaryEndorsement = Boolean(getRequestApproval(request, 'secretary'));
   const canAct = (isPresident || isAdmin) && !isAlreadyDecided && (isPendingPresidential || hasSecretaryEndorsement);
 
-  const [decision, setDecision] = useState('approve'); // 'approve' ("නිවාඩුව අනුමත කරමි") or 'reject' ("නිවාඩු අනුමත නොකරමි")
+  const [decision, setDecision] = useState('');
   const [remarks, setRemarks] = useState('');
   const [signature, setSignature] = useState('');
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
@@ -9645,6 +9814,11 @@ export function PresidentialOrderSection({ request, user, language = 'en', token
   async function handleSubmit() {
     setError('');
     setSuccess('');
+
+    if (!decision) {
+      setError(language === 'si' ? 'කරුණාකර අනුමැතිය හෝ ප්‍රතික්ෂේප කිරීම තෝරන්න.' : 'Please select approve or reject.');
+      return;
+    }
 
     if (!signature || !signature.trim()) {
       setError(language === 'si' ? 'කරුණාකර අතිගරු ජනාධිපතිතුමාගේ ඩිජිටල් අත්සන ඇතුළත් කරන්න.' : 'Please draw and add the digital signature.');
@@ -9708,8 +9882,8 @@ export function PresidentialOrderSection({ request, user, language = 'en', token
             </h3>
             <span style={{ fontSize: '10.5px', color: '#94a3b8', display: 'block', marginTop: '2px' }}>
               {language === 'si'
-                ? 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය · ආණ්ඩුක්‍රම ව්‍යවස්ථාපිත අවසාන අනුමැතිය'
-                : 'President & Ministry of Digital Economy · Final Constitutional Authority'}
+                ? 'ජනාධිපති / අවසන් තීරණ අධිකාරිය · ආණ්ඩුක්‍රම ව්‍යවස්ථාපිත අවසාන අනුමැතිය'
+                : 'President / Final Authority'}
             </span>
           </div>
         </div>
@@ -9804,7 +9978,7 @@ export function PresidentialOrderSection({ request, user, language = 'en', token
                 {existingDecision.userName}
               </div>
               <div style={{ fontSize: '11px', fontWeight: 600, color: '#0f172a' }}>
-                ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය
+                {existingDecision.userDesignation || existingDecision.ministry || ''}
               </div>
             </div>
           </div>
@@ -9927,8 +10101,8 @@ export function PresidentialOrderSection({ request, user, language = 'en', token
                 <strong>{language === 'si' ? 'දිනය (Date):' : 'Date:'}</strong> {date}
               </div>
               <div style={{ textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
-                <div>{user?.name || 'අතිගරු ජනාධිපතිතුමා'}</div>
-                <div style={{ color: '#1e3a8a', fontSize: '11px' }}>ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය</div>
+                <div>{user?.name || ''}</div>
+                <div style={{ color: '#1e3a8a', fontSize: '11px' }}>{user?.designation || user?.department_name || ''}</div>
               </div>
             </div>
           </div>
@@ -10019,11 +10193,11 @@ export function printSubjectOfficerNoteSheetPdf(r) {
   }
   const refNo = r.id ? `FV-${String(r.id).padStart(4, '0')}` : 'FV-REF';
   const applicantName = d.fullName || r.applicant_name || '—';
-  const activeSalutation = r.applicant_salutation || d.salutation || 'Mr.';
-  const sinhalaHonorific = activeSalutation === 'Mrs.' ? 'මහත්මිය' : (activeSalutation === 'Miss' ? 'මෙනවිය' : 'මහතා');
+  const activeSalutation = r.applicant_salutation || d.salutation || '';
+  const sinhalaHonorific = activeSalutation === 'Mrs.' ? 'මහත්මිය' : (activeSalutation === 'Miss' ? 'මෙනවිය' : (activeSalutation === 'Mr.' ? 'මහතා' : 'නිලධාරියා'));
   const designation = d.designation || r.designation || '—';
   const department = r.department_name || d.department || '—';
-  const rawMinistry = d.ministry || 'Technology';
+  const rawMinistry = d.ministry || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
   const note = d.noteSheet || {};
   const completedBy = d.officerCompletedBy || {};
@@ -10148,8 +10322,35 @@ export async function downloadApplicationZip(request, token) {
   }
 }
 
+export async function downloadEditableLetter(request, token) {
+  if (!request?.id) return;
+  const refNo = `FV-${String(request.id).padStart(4, '0')}`;
+  const url = `/api/requests/${request.id}/download-letter.docx`;
+  try {
+    const res = await fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {}
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `Download failed with HTTP ${res.status}`);
+    }
+    const blob = await res.blob();
+    const downloadUrl = window.URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = downloadUrl;
+    link.download = `${refNo}_Covering_Letter_Draft.docx`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.URL.revokeObjectURL(downloadUrl);
+  } catch (err) {
+    window.alert(err.message || 'Failed to download the editable letter.');
+  }
+}
+
 if (typeof window !== 'undefined') {
   window.downloadApplicationZip = downloadApplicationZip;
+  window.downloadEditableLetter = downloadEditableLetter;
   window.printSubjectOfficerNoteSheetPdf = printSubjectOfficerNoteSheetPdf;
 }
 
@@ -10177,13 +10378,13 @@ export function ApplicationZipPackageCard({ request, token, language = 'en' }) {
   const clearances = Array.isArray(d.clearances) ? d.clearances : [];
   const hasOfficeUseCompleted = Boolean(d.officerCompleted || d.officerAssessment?.total || d.officerSignature);
   const hasDeptHeadCompleted = Boolean(d.departmentHeadEndorsement && (d.departmentHeadEndorsement.signature || d.departmentHeadEndorsement.myNo));
+  const secretaryApproval = getRequestApproval(request, 'secretary');
   const hasSecretaryCompleted = Boolean(
-    d.secretaryApproval?.signature ||
-    d.secretaryApproval?.signatoryName ||
-    d.secretaryApproval?.letterNumber ||
-    d.secretaryApproval?.signedAt ||
-    clearances.some(c => (c.role === 'secretary' || c.role === 'authorized_official') && (c.signature || c.decision)) ||
-    (request.status === 'Approved' || request.status === 'Pending Presidential Approval')
+    secretaryApproval?.signature ||
+    secretaryApproval?.signatoryName ||
+    secretaryApproval?.letterNumber ||
+    secretaryApproval?.signedAt ||
+    secretaryApproval?.decision
   );
   const hasClearanceCompleted = Boolean(clearances.length > 0 && clearances.some(c => c.signature || c.decision));
   const hasNoteSheetCompleted = Boolean(d.officerCompleted && (d.noteSheet || d.officerRemarks || d.officerAssessment));

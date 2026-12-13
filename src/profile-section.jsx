@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 
 export default function ProfileSection({ user, onProfileUpdated, token, language = 'en', showToast }) {
-  const [salutation, setSalutation] = useState(user?.salutation || 'Mr.');
+  const [salutation, setSalutation] = useState(user?.salutation || '');
   const [name, setName] = useState(user?.name || '');
   const [email, setEmail] = useState(user?.email || '');
   const [designation, setDesignation] = useState(user?.designation || '');
@@ -111,7 +111,7 @@ export default function ProfileSection({ user, onProfileUpdated, token, language
           Authorization: `Bearer ${token}`
         },
         body: JSON.stringify({
-          salutation: salutation || 'Mr.',
+          salutation,
           name: name.trim(),
           email: email.trim(),
           designation: designation.trim(),
@@ -310,8 +310,10 @@ export default function ProfileSection({ user, onProfileUpdated, token, language
                   <select
                     value={salutation}
                     onChange={(e) => setSalutation(e.target.value)}
+                    required
                     className="form-select"
                   >
+                    <option value="">{language === 'si' ? '-- තෝරන්න --' : '-- Select --'}</option>
                     <option value="Mr.">{language === 'si' ? 'Mr. (මයා)' : 'Mr.'}</option>
                     <option value="Mrs.">{language === 'si' ? 'Mrs. (මිය)' : 'Mrs.'}</option>
                     <option value="Miss">{language === 'si' ? 'Miss (මෙනවිය)' : 'Miss'}</option>
@@ -327,7 +329,7 @@ export default function ProfileSection({ user, onProfileUpdated, token, language
                       required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="e.g. Nimal Perera"
+                      placeholder="Enter your full name"
                       style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '12.5px', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
                     />
                   </div>
@@ -374,7 +376,7 @@ export default function ProfileSection({ user, onProfileUpdated, token, language
                   type="text"
                   value={departmentName}
                   onChange={(e) => setDepartmentName(e.target.value)}
-                  placeholder="e.g. Ministry of Civil Security / Sri Lanka Telecom"
+                  placeholder="Enter ministry or department"
                   style={{ width: '100%', height: '38px', padding: '0 12px', fontSize: '12.5px', borderRadius: '6px', border: '1px solid #cbd5e1', boxSizing: 'border-box' }}
                 />
               </div>

@@ -9,6 +9,29 @@ import { PDFDocument } from 'pdf-lib';
 const execPromise = util.promisify(exec);
 const CHROME_PATH = '"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"';
 
+function getRequestApproval(request, role) {
+  const details = request?.details || {};
+  const clearances = Array.isArray(details.secretariatClearances) ? details.secretariatClearances : [];
+  const detailsRecord = (role === 'secretary' ? details.secretaryApproval : null)
+    || (role === 'president' ? details.presidentialDecision : null)
+    || [...clearances].reverse().find((clearance) => clearance.role === role);
+  if (detailsRecord) {
+    return {
+      ...detailsRecord,
+      userName: detailsRecord.userName || detailsRecord.signatoryName || detailsRecord.name,
+      date: detailsRecord.date || detailsRecord.timestamp?.slice(0, 10),
+    };
+  }
+
+  const approval = request?.approvals?.filter((item) => item.approver_role === role).at(-1);
+  if (!approval) return null;
+  return {
+    userName: approval.approver_name,
+    decision: approval.decision,
+    date: approval.created_at?.slice(0, 10),
+  };
+}
+
 async function htmlToPdf(htmlContent, outPdfPath) {
   const tmpHtml = path.join(os.tmpdir(), `doc_${Date.now()}_${Math.random().toString(36).slice(2)}.html`);
   fs.writeFileSync(tmpHtml, htmlContent, 'utf8');
@@ -80,14 +103,14 @@ function getGeneral126Html(r) {
   const d = r.details || {};
   const refNo = r.id ? `FV-${String(r.id).padStart(4, '0')}` : 'FV-REF';
   let rawApplicantName = d.fullName || r.applicant_name || '—';
-  let activeSalutation = (d.salutation || r.applicant_salutation || 'Mr.');
+  let activeSalutation = (d.salutation || r.applicant_salutation || '');
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
     activeSalutation = prefixMatch[1];
     rawApplicantName = rawApplicantName.slice(prefixMatch[0].length).trim();
   }
   const applicantName = rawApplicantName;
-  const applicantDisplayName = (rawApplicantName && rawApplicantName !== '—') ? `${activeSalutation} ${rawApplicantName}` : '—';
+  const applicantDisplayName = (rawApplicantName && rawApplicantName !== '—') ? `${activeSalutation ? `${activeSalutation} ` : ''}${rawApplicantName}` : '—';
   const applicantEmail = d.email || r.applicant_email || d.abroadEmail || '—';
   const nic = d.nic || '—';
   const dob = d.dateOfBirth || '—';
@@ -97,20 +120,20 @@ function getGeneral126Html(r) {
   const department = r.department_name || d.department || '—';
   const ministry = d.ministry || '—';
   const firstAppt = d.firstAppointmentDate || '—';
-  const lastForeignReturn = d.lastForeignReturnDate || d.lastForeignReturn || 'None / පළමුවරට';
+  const lastForeignReturn = d.lastForeignReturnDate || d.lastForeignReturn || '—';
   const destination = r.destination || d.destination || '—';
   const startDate = r.start_date || d.startDate || '—';
   const endDate = r.end_date || d.endDate || '—';
   const daysApplied = d.daysApplied || (startDate && endDate && startDate !== '—' && endDate !== '—' ? `${Math.max(1, Math.ceil((new Date(endDate) - new Date(startDate)) / (1000 * 60 * 60 * 24)) + 1)}` : '—');
   const purpose = r.purpose || d.purpose || '—';
-  const leaveType = r.leave_type || d.leaveType || 'Private leave';
+  const leaveType = r.leave_type || d.leaveType || '—';
   const isOfficial = leaveType === 'Official duty' || d.leaveType === 'Official duty';
-  const leaveCategory = d.leaveCategory || (isOfficial ? 'Official duty' : 'Annual / vacation leave');
+  const leaveCategory = d.leaveCategory || '—';
   const leaveBalance = d.leaveBalance || '—';
-  const airfareFunding = d.airfareFunding || (isOfficial ? 'Government of Sri Lanka (GOSL)' : 'Self-funded / Personal');
-  const prepaidTicket = d.prepaidTicket || 'No';
+  const airfareFunding = d.airfareFunding || '—';
+  const prepaidTicket = d.prepaidTicket || '—';
   const ticketSenderRelationship = d.ticketSenderRelationship || '—';
-  const maintenanceFunding = d.maintenanceFunding || (isOfficial ? 'Daily Subsistence Allowance (DSA)' : 'Personal funds');
+  const maintenanceFunding = d.maintenanceFunding || '—';
   const maintenancePayerRelationship = d.maintenancePayerRelationship || '—';
   const abroadAddress = d.abroadAddress || '—';
   const abroadPhone = d.abroadPhone || '—';
@@ -663,7 +686,7 @@ export function getAppendix16Html(r) {
   const deptEndorsement = d.departmentHeadEndorsement || {};
   const activeSalutation = (deptEndorsement.officerSalutation && deptEndorsement.officerSalutation !== 'Mr./Mrs./Miss')
     ? deptEndorsement.officerSalutation
-    : (r.applicant_salutation || d.salutation || 'Mr.');
+    : (r.applicant_salutation || d.salutation || '');
   let rawApplicantName = r.applicant_name || d.fullName || '—';
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
@@ -677,7 +700,7 @@ export function getAppendix16Html(r) {
   const service = d.service || '—';
   const firstApptDate = d.firstAppointmentDate || '—';
   const department = d.department || r.department_name || '—';
-  const ministry = d.ministry || deptEndorsement.ministryName || 'Ministry of Public Administration';
+  const ministry = d.ministry || deptEndorsement.ministryName || '—';
 
   const dutyCoverName = d.dutyCoverName || '—';
   const dutyCoverDesignation = d.dutyCoverDesignation || '—';
@@ -691,11 +714,11 @@ export function getAppendix16Html(r) {
   const visitInstitution = d.visitInstitution || '—';
   const courseStartDate = d.courseStartDate || startDate;
   const courseEndDate = d.courseEndDate || endDate;
-  const prevTripReportSubmitted = d.prevTripReportSubmitted || 'N/A';
+  const prevTripReportSubmitted = d.prevTripReportSubmitted || '—';
 
-  const airfareFunding = d.airfareFunding || 'Government of Sri Lanka (GOSL)';
-  const maintenanceFunding = d.maintenanceFunding || 'Daily Subsistence Allowance (DSA)';
-  const fundingSource = d.fundingSource || 'Government Funds';
+  const airfareFunding = d.airfareFunding || '—';
+  const maintenanceFunding = d.maintenanceFunding || '—';
+  const fundingSource = d.fundingSource || '—';
 
   const travelHistory = Array.isArray(d.travelHistory) ? d.travelHistory : [];
   const appDate = d.applicationDate || r.created_at?.slice(0, 10) || new Date().toISOString().slice(0, 10);
@@ -965,6 +988,54 @@ export function getAppendix16Html(r) {
 </html>`;
 }
 
+function getErdForm2Html(request) {
+  const d = request.details || {};
+  const form = d.erdForm2 || {};
+  const escape = (value) => String(value ?? '—')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('\n', '<br>');
+  const refNo = `FV-${String(request.id).padStart(4, '0')}`;
+  const fields = [
+    ['Training programme', form.programTitle],
+    ['ERD code', form.programCode],
+    ['Duration', form.programDuration],
+    ['Training period', `${form.programStartDate || '—'} to ${form.programEndDate || '—'}`],
+    ['Ministry / Provincial Council', form.ministry],
+    ['Agency / institution', form.agency],
+    ['Official contact', [form.officialContactName, form.officialContactDesignation, form.officialContactEmail, form.officialContactPhone].filter(Boolean).join(' · ')],
+    ['Nominee', form.nomineeName],
+    ['NIC / Date of birth', [form.nomineeNIC, form.nomineeDateOfBirth].filter(Boolean).join(' · ')],
+    ['Nominee contact', [form.nomineePhone, form.nomineeEmail].filter(Boolean).join(' · ')],
+    ['Designation / Service', [form.nomineeDesignation, form.nomineeService].filter(Boolean).join(' · ')],
+    ['First appointment date', form.nomineeFirstAppointmentDate],
+    ['Emergency contact', [form.emergencyContactName, form.emergencyContactRelationship, form.emergencyContactPhone, form.emergencyContactAddress].filter(Boolean).join(' · ')],
+    ['Higher education qualifications', form.academicQualificationsText],
+    ['Foreign training during previous three years', form.previousForeignTrainingText],
+    ['Department certification / relevance to duties', form.departmentCertification],
+  ];
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    body{font-family:Arial,sans-serif;color:#14213d;font-size:11pt;margin:30px}
+    h1{text-align:center;font-size:16pt;margin:0 0 4px}
+    h2{text-align:center;font-size:11pt;margin:0 0 18px;font-weight:normal}
+    .ref{margin-bottom:16px;color:#475569}
+    table{width:100%;border-collapse:collapse}
+    td{border:1px solid #cbd5e1;padding:8px;vertical-align:top}
+    td:first-child{width:32%;font-weight:bold;background:#f1f5f9}
+    .note{margin-top:20px;border-top:1px solid #94a3b8;padding-top:12px}
+    </style></head><body>
+    <h1>ERD Form 2</h1>
+    <h2>Nominee Information Summary</h2>
+    <div class="ref">Application reference: ${escape(refNo)}</div>
+    <table>${fields.map(([label, value]) => `<tr><td>${escape(label)}</td><td>${escape(value)}</td></tr>`).join('')}</table>
+    <div class="note">Nominee declaration and Head of Department certification: complete and sign the official requirements before submission.</div>
+    </body></html>`;
+}
+
 // 2. FOR OFFICE USE ONLY HTML (Est. Code XII 13–19)
 function getOfficeUseOnlyHtml(r) {
   const d = r.details || {};
@@ -1052,24 +1123,24 @@ function getOfficeUseOnlyHtml(r) {
 function getDeptHeadLetterHtml(r) {
   const d = r.details || {};
   const endorsement = d.departmentHeadEndorsement || {};
-  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || 'Sri Lanka Telecom and its Subsidiaries and Allied Institutions';
-  const rawMinistry = endorsement.ministryName || d.ministry || 'Technology';
+  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || '—';
+  const rawMinistry = endorsement.ministryName || d.ministry || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
 
   let rawApplicantName = d.fullName || r.applicant_name || '—';
   let activeSalutation = (endorsement.officerSalutation && endorsement.officerSalutation !== 'Mr./Mrs./Miss')
     ? endorsement.officerSalutation
-    : (r.applicant_salutation || d.salutation || 'Mr.');
+    : (r.applicant_salutation || d.salutation || '');
   const prefixMatch = rawApplicantName.match(/^(Mr\.|Mrs\.|Miss|Ms\.|Dr\.|Prof\.|Eng\.|Rev\.)\s*/i);
   if (prefixMatch) {
     activeSalutation = prefixMatch[1];
     rawApplicantName = rawApplicantName.slice(prefixMatch[0].length).trim();
   }
 
-  const refNo = endorsement.myNo || (r.id ? `SLT/HR/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
-  const date = endorsement.date || '2026-10-16';
-  const recommendation = endorsement.recommendation || 'recommended';
-  const pmPermission = endorsement.primeMinisterPermission || 'obtained';
+  const refNo = endorsement.myNo || (r.id ? `FV/LV/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
+  const date = endorsement.date || '...........................';
+  const recommendation = endorsement.recommendation || '';
+  const pmPermission = endorsement.primeMinisterPermission || '';
   const remarks = endorsement.remarks || '';
   const signature = endorsement.signature;
   const headName = endorsement.completedBy?.name || 'Head of Department';
@@ -1113,19 +1184,21 @@ function getDeptHeadLetterHtml(r) {
       <div class="clause-num">1</div>
       <div class="clause-body">
         forward herewith two copies of the leave application of<br />
-        ${activeSalutation} <span class="dotted"><u>${rawApplicantName}</u></span>. I certify that acting arrangement have been made and that there is no disciplinary action pending or contemplated against this officer.
+        ${activeSalutation ? `${activeSalutation} ` : ''}<span class="dotted"><u>${rawApplicantName}</u></span>.
+        Acting arrangements: ${endorsement.actingArrangementsCertified ? 'certified' : 'not certified'}.
+        Disciplinary clearance: ${endorsement.noDisciplinaryActionCertified ? 'certified' : 'not certified'}.
       </div>
     </div>
     <div class="clause">
       <div class="clause-num">2</div>
       <div class="clause-body">
-        Prime Minister’s permission has been obtained in terms of Chapter XV -10:1 of the Establishments code. ${pmPermission === 'obtained' ? '<strong style="color: #166534; font-size: 13.5px;">(Obtained / ලබාගෙන ඇත)</strong>' : ''}
+        ${pmPermission === 'obtained' ? 'Prime Minister’s permission has been obtained in terms of Chapter XV -10:1 of the Establishments Code.' : pmPermission === 'not_applicable' ? 'Prime Minister permission is recorded as not applicable under Chapter XV -10:1.' : 'Prime Minister permission status has not been recorded.'}
       </div>
     </div>
     <div class="clause">
       <div class="clause-num">3</div>
       <div class="clause-body">
-        Leave is ${recommendation === 'recommended' ? '<span class="rec-high">recommended</span> / <span class="rec-mut">not recommended</span>.' : '<span class="rec-mut">recommended</span> / <span class="rec-high" style="color: #b91c1c;">not recommended</span>.'}
+        Leave is ${recommendation === 'recommended' ? '<span class="rec-high">recommended</span> / <span class="rec-mut">not recommended</span>.' : recommendation === 'not_recommended' ? '<span class="rec-mut">recommended</span> / <span class="rec-high" style="color: #b91c1c;">not recommended</span>.' : 'recommended / not recommended (not recorded).'}
       </div>
     </div>
     ${remarks ? `<div style="margin: 12px 0 24px 26px; padding: 8px 14px; background: #f8fafc; border-left: 3px solid #2563eb; font-size: 13.5px; font-style: italic;"><strong>Observations / Remarks:</strong> ${remarks}</div>` : ''}
@@ -1150,25 +1223,18 @@ function getDeptHeadLetterHtml(r) {
 function getSecretaryLetterHtml(r) {
   const d = r.details || {};
   const endorsement = d.departmentHeadEndorsement || {};
-  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || 'Sri Lanka Telecom and its Subsidiaries and Allied Institutions';
-  const rawMinistry = endorsement.ministryName || d.ministry || 'Technology';
+  const departmentName = r.department_name || d.department || endorsement.completedBy?.department || '—';
+  const rawMinistry = endorsement.ministryName || d.ministry || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
 
-  const clearances = Array.isArray(d.secretariatClearances) ? d.secretariatClearances : [];
-  const secClearance = clearances.find(c => c.role === 'secretary' || c.decision === 'approve') || d.secretaryApproval || {
-    userName: 'වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)',
-    userDesignation: 'Secretary',
-    ministryName: cleanMinistryName,
-    date: '2026-10-16'
-  };
-
-  const secRefNo = secClearance?.myNo || (r.id ? `${cleanMinistryName.slice(0, 3).toUpperCase()}/SEC/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................');
+  const secClearance = getRequestApproval(r, 'secretary');
+  const secRefNo = secClearance?.myNo || '...........................';
   const headName = endorsement.completedBy?.name || 'Head of Department';
   const headDesignation = endorsement.completedBy?.designation || 'Head of Department / Institution';
-  const isApproved = r.status === 'Approved' || secClearance?.decision === 'approve';
-  const secDate = secClearance?.date || '2026-10-16';
+  const isApproved = secClearance?.decision === 'approve';
+  const secDate = secClearance?.date || '...........................';
   const secSignature = secClearance?.signature;
-  const secName = secClearance?.userName || 'වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)';
+  const secName = secClearance?.userName || '';
 
   return `<!DOCTYPE html>
 <html>
@@ -1288,11 +1354,11 @@ function getNoteSheetHtml(r) {
   const d = r.details || {};
   const refNo = r.id ? `FV-${String(r.id).padStart(4, '0')}` : 'FV-REF';
   const applicantName = d.fullName || r.applicant_name || '—';
-  const activeSalutation = r.applicant_salutation || d.salutation || 'Mr.';
-  const sinhalaHonorific = activeSalutation === 'Mrs.' ? 'මහත්මිය' : (activeSalutation === 'Miss' ? 'මෙනවිය' : 'මහතා');
+  const activeSalutation = r.applicant_salutation || d.salutation || '';
+  const sinhalaHonorific = activeSalutation === 'Mrs.' ? 'මහත්මිය' : (activeSalutation === 'Miss' ? 'මෙනවිය' : (activeSalutation === 'Mr.' ? 'මහතා' : 'නිලධාරියා'));
   const designation = d.designation || r.designation || '—';
   const department = r.department_name || d.department || '—';
-  const rawMinistry = d.ministry || 'Technology';
+  const rawMinistry = d.ministry || department || '—';
   const cleanMinistryName = rawMinistry.replace(/^(ministry\s+of\s+|අමාත්‍යාංශය\s*)/i, '').trim() || rawMinistry;
   const note = d.noteSheet || {};
   const completedBy = d.officerCompletedBy || {};
@@ -1378,6 +1444,11 @@ export async function generateRequestZip(request) {
       await htmlToPdf(htmlApp16, pdfApp16Path);
       zip.file('1_2_Appendix_16_Prior_Permission.pdf', fs.readFileSync(pdfApp16Path));
     }
+    if (d.erdNomination) {
+      const erdForm2Path = path.join(workDir, '1_3_ERD_Form_2_Nominee_Information_Summary.pdf');
+      await htmlToPdf(getErdForm2Html(request), erdForm2Path);
+      zip.file('1_3_ERD_Form_2_Nominee_Information_Summary.pdf', fs.readFileSync(erdForm2Path));
+    }
 
     // 2. For Office Use Only PDF (Only if Subject Officer has completed leave entitlement verification)
     const hasOfficeUseCompleted = Boolean(d.officerCompleted || d.officerAssessment?.total || d.officerSignature);
@@ -1398,12 +1469,12 @@ export async function generateRequestZip(request) {
     }
 
     // 4. Secretary Approval Letter PDF (Only if Ministry Secretary has completed leave approval)
+    const secretaryApproval = getRequestApproval(request, 'secretary');
     const hasSecretaryCompleted = Boolean(
-      d.secretaryApproval?.signature ||
-      d.secretaryApproval?.signatoryName ||
-      d.secretaryApproval?.letterNumber ||
-      clearances.some(c => (c.role === 'secretary' || c.role === 'authorized_official') && (c.signature || c.decision)) ||
-      (request.status === 'Approved' || request.status === 'Pending Presidential Approval')
+      secretaryApproval?.signature ||
+      secretaryApproval?.signatoryName ||
+      secretaryApproval?.letterNumber ||
+      secretaryApproval?.decision
     );
     if (hasSecretaryCompleted) {
       const html4 = getSecretaryLetterHtml(request);
@@ -1440,6 +1511,9 @@ export async function generateRequestZip(request) {
       { key: 'institutionLetter', filename: '7_3_Head_of_Department_Letter.pdf', dataUrl: docs.institutionLetter?.dataUrl },
       { key: 'requestLetter', filename: '7_4_Applicant_Request_Letter.pdf', dataUrl: docs.requestLetter?.dataUrl },
       { key: 'otherDocuments', filename: '7_5_Other_Supporting_Document.pdf', dataUrl: docs.otherDocuments?.dataUrl },
+      { key: 'erdForm2Attachment', filename: '7_6_ERD_Form_2_Attachment.pdf', dataUrl: docs.erdForm2Attachment?.dataUrl },
+      { key: 'appendix8', filename: '7_7_Appendix_8_Full_Pay_Study_Leave_Agreement.pdf', dataUrl: docs.appendix8?.dataUrl },
+      { key: 'appendix15', filename: '7_8_Appendix_15_Full_Pay_Study_Leave_Bond.pdf', dataUrl: docs.appendix15?.dataUrl },
     ];
 
     let hasAnyUploads = false;

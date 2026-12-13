@@ -47,10 +47,13 @@ import {
 } from 'lucide-react';
 import SignaturePad from './signature-pad.jsx';
 import ProfileSection from './profile-section.jsx';
+import OfficerTrackingDashboard from './officer-tracking.jsx';
+import NominationPortal from './nomination-portal.jsx';
 import DetailedRequestModal, {
   RequestDetails,
   DepartmentHeadEndorsementSection,
   OfficerAssessmentSection,
+  getRequestApproval,
   SecretariatMinuteTrailSection,
   printSubjectOfficerPdf,
   printSubjectOfficerNoteSheetPdf,
@@ -148,7 +151,9 @@ const copy = {
       secretary: 'Ministry Secretary',
       authorized_official: 'Authorized Official',
       minister: 'Minister',
-      president: 'President & Ministry of Digital Economy'
+      president: 'President / Final Authority',
+      supervisor: 'Supervisor',
+      erd: 'ERD Officer'
     },
     statuses: {
       'Pending Department Head Approval': 'Pending Dept Head Approval',
@@ -295,7 +300,9 @@ const copy = {
       secretary: 'අමාත්‍යාංශ ලේකම් (Ministry Secretary)',
       authorized_official: 'බලයලත් නිලධාරී (Official)',
       minister: 'අමාත්‍යවරයා (Minister)',
-      president: 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය (President)'
+      president: 'ජනාධිපති / අවසන් තීරණ අධිකාරිය (President / Final Authority)',
+      supervisor: 'අධීක්ෂක (Supervisor)',
+      erd: 'ERD නිලධාරී'
     },
     statuses: {
       'Pending Department Head Approval': 'ආයතන ප්‍රධානී අනුමැතිය',
@@ -368,24 +375,13 @@ const copy = {
   }
 };
 
-const sampleUsers = [
-  { role: 'admin', email: 'admin@foring.gov.lk', pass: 'Admin@123', label: 'Administrator', labelSi: 'පරිපාලක' },
-  { role: 'applicant', email: 'officer@foring.gov.lk', pass: 'Demo@123', label: 'Applicant Officer (Nimal Perera)', labelSi: 'අයදුම්කරු (නිමල් පෙරේරා)' },
-  { role: 'department_head', email: 'head.cert@foring.gov.lk', pass: 'Demo@123', label: 'Department Head (SLCERT)', labelSi: 'ආයතන ප්‍රධානියා (SLCERT)' },
-  { role: 'reviewer', email: 'reviewer@foring.gov.lk', pass: 'Demo@123', label: 'Subject Officer', labelSi: 'විෂයභාර නිලධාරී' },
-  { role: 'assistant_secretary', email: 'asst.sec@foring.gov.lk', pass: 'Demo@123', label: 'Assistant Secretary', labelSi: 'සහකාර ලේකම්' },
-  { role: 'senior_assistant_secretary', email: 'senior.asst.sec@foring.gov.lk', pass: 'Demo@123', label: 'Senior Asst. Secretary', labelSi: 'ජ්‍යෙෂ්ඨ සහකාර ලේකම්' },
-  { role: 'additional_secretary', email: 'addl.sec@foring.gov.lk', pass: 'Demo@123', label: 'Additional Secretary', labelSi: 'අතිරේක ලේකම්' },
-  { role: 'secretary', email: 'secretary@foring.gov.lk', pass: 'Demo@123', label: 'Ministry Secretary', labelSi: 'අමාත්‍යාංශ ලේකම් (වරුෂණ ශ්‍රී ධනපාල)' },
-];
-
 function App() {
   const [language, setLanguage] = useState('en');
   const [user, setUser] = useState(() => JSON.parse(localStorage.getItem('portal-user') || 'null'));
   const [token, setToken] = useState(() => localStorage.getItem('portal-token') || '');
   const [requests, setRequests] = useState([]);
   const [users, setUsers] = useState([]);
-  const [activeNav, setActiveNav] = useState('overview');
+  const [activeNav, setActiveNav] = useState(() => user?.role === 'erd' ? 'officer_tracking' : 'overview');
   const [showLeaveTypeModal, setShowLeaveTypeModal] = useState(false);
   const [selectedLeaveType, setSelectedLeaveType] = useState('official');
   const [showNew, setShowNew] = useState(false);
@@ -407,16 +403,25 @@ function App() {
   const [typeFilter, setTypeFilter] = useState('all');
 
   // Add User form state (Admin only)
-  const [newUserSalutation, setNewUserSalutation] = useState('Mr.');
+  const [newUserSalutation, setNewUserSalutation] = useState('');
   const [newUserName, setNewUserName] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserRole, setNewUserRole] = useState('applicant');
-  const [newUserPassword, setNewUserPassword] = useState('Demo@123');
+  const [newUserDepartmentId, setNewUserDepartmentId] = useState('');
+  const [newUserPassword, setNewUserPassword] = useState('');
   const [showNewUserPassword, setShowNewUserPassword] = useState(false);
   const [userFormBusy, setUserFormBusy] = useState(false);
   const [userFormError, setUserFormError] = useState('');
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('all');
+  const [departments, setDepartments] = useState([]);
+  const [supervisorAssignments, setSupervisorAssignments] = useState([]);
+  const [selectedSupervisorId, setSelectedSupervisorId] = useState('');
+  const [selectedSupervisorDepartmentIds, setSelectedSupervisorDepartmentIds] = useState([]);
+  const [supervisorFormBusy, setSupervisorFormBusy] = useState(false);
+  const [supervisorDashboard, setSupervisorDashboard] = useState(null);
+  const [editingUser, setEditingUser] = useState(null);
+  const [editingUserBusy, setEditingUserBusy] = useState(false);
 
   const [notifications, setNotifications] = useState([]);
   const [unreadNotifCount, setUnreadNotifCount] = useState(0);
@@ -488,6 +493,26 @@ function App() {
     }
   }
 
+  async function loadDepartments() {
+    if (!token || user?.role !== 'admin') return;
+    try {
+      const response = await fetch('/api/departments', { headers: { Authorization: `Bearer ${token}` } });
+      if (response.ok) setDepartments(await response.json());
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  async function loadSupervisorAssignments() {
+    if (!token || user?.role !== 'admin') return;
+    try {
+      const response = await fetch('/api/supervisor-assignments', { headers: { Authorization: `Bearer ${token}` } });
+      if (response.ok) setSupervisorAssignments(await response.json());
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
   useEffect(() => {
     function handleClickOutside(event) {
       if (notifDropdownRef.current && !notifDropdownRef.current.contains(event.target)) {
@@ -501,7 +526,11 @@ function App() {
   useEffect(() => {
     loadRequests();
     loadNotifications();
-    if (user?.role === 'admin') loadUsers();
+    if (user?.role === 'admin') {
+      loadUsers();
+      loadDepartments();
+      loadSupervisorAssignments();
+    }
 
     const interval = setInterval(() => {
       loadRequests();
@@ -589,13 +618,58 @@ function App() {
     }
   }
 
+  async function openSupervisorDashboard(supervisorId) {
+    try {
+      const res = await fetch(`/api/supervisor-dashboard/${supervisorId}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to open supervisor dashboard');
+      setSupervisorDashboard(data);
+      setActiveNav('supervisor_dashboard');
+    } catch (err) {
+      setToast(err.message);
+    }
+  }
+
+  async function handleAssignSupervisor(e) {
+    e.preventDefault();
+    setSupervisorFormBusy(true);
+    setUserFormError('');
+    try {
+      const res = await fetch('/api/supervisor-assignments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          supervisorId: Number(selectedSupervisorId),
+          departmentIds: selectedSupervisorDepartmentIds
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to assign supervisor');
+      setToast(language === 'en' ? 'Supervisor assigned successfully.' : 'අධීක්ෂක Assignment සාර්ථකයි.');
+      setSelectedSupervisorId('');
+      setSelectedSupervisorDepartmentIds([]);
+      loadUsers();
+      loadSupervisorAssignments();
+    } catch (err) {
+      setUserFormError(err.message);
+    } finally {
+      setSupervisorFormBusy(false);
+    }
+  }
+
   async function handleAddUser(e) {
     e.preventDefault();
     setUserFormBusy(true);
     setUserFormError('');
     try {
-      const defaultDesignation = newUserRole === 'president' ? 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය'
-        : newUserRole === 'secretary' ? 'ලේකම්, සිවිල් ආරක්ෂක අමාත්‍යාංශය'
+      const selectedDepartment = departments.find((department) => String(department.id) === newUserDepartmentId);
+      const defaultDesignation = newUserRole === 'president' ? 'President'
+        : newUserRole === 'secretary' ? 'Ministry Secretary'
+        : newUserRole === 'supervisor' ? 'අධීක්ෂක (Supervisor)'
+        : newUserRole === 'erd' ? 'ERD Officer'
+        : newUserRole === 'department_head' ? selectedDepartment?.head_designation
         : newUserRole === 'additional_secretary' ? 'අතිරේක ලේකම් (Additional Secretary)'
         : newUserRole === 'senior_assistant_secretary' ? 'ජ්‍යෙෂ්ඨ සහකාර ලේකම් (Senior Assistant Secretary)'
         : newUserRole === 'assistant_secretary' ? 'සහකාර ලේකම් (Assistant Secretary)'
@@ -611,15 +685,17 @@ function App() {
           email: newUserEmail,
           role: newUserRole,
           password: newUserPassword,
+          departmentId: Number(newUserDepartmentId) || null,
           designation: defaultDesignation
         })
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to create user');
-      setNewUserSalutation('Mr.');
+      setNewUserSalutation('');
       setNewUserName('');
       setNewUserEmail('');
-      setNewUserPassword('Demo@123');
+      setNewUserPassword('');
+      setNewUserDepartmentId('');
       setNewUserRole('applicant');
       setToast(t.userCreated);
       loadUsers();
@@ -627,6 +703,52 @@ function App() {
       setUserFormError(err.message);
     } finally {
       setUserFormBusy(false);
+    }
+  }
+
+  function openEditUser(selectedUser) {
+    setEditingUser({
+      ...selectedUser,
+      salutation: selectedUser.salutation || '',
+      password: '',
+      departmentId: selectedUser.department_id ? String(selectedUser.department_id) : '',
+      departmentIds: supervisorAssignments
+        .filter((assignment) => assignment.supervisor_id === selectedUser.id)
+        .map((assignment) => assignment.department_id)
+    });
+  }
+
+  async function handleSaveEditedUser(e) {
+    e.preventDefault();
+    if (!editingUser) return;
+    setEditingUserBusy(true);
+    setUserFormError('');
+    try {
+      const res = await fetch(`/api/users/${editingUser.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          name: editingUser.name,
+          email: editingUser.email,
+          role: editingUser.role,
+          salutation: editingUser.salutation,
+          designation: editingUser.designation || '',
+          departmentId: Number(editingUser.departmentId) || null,
+          departmentName: editingUser.department_name || '',
+          departmentIds: editingUser.departmentIds || [],
+          password: editingUser.password || undefined
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update user');
+      setEditingUser(null);
+      setToast(language === 'en' ? 'User updated successfully.' : 'පරිශීලක තොරතුරු සාර්ථකව වෙනස් කරන ලදි.');
+      loadUsers();
+      loadSupervisorAssignments();
+    } catch (err) {
+      setUserFormError(err.message);
+    } finally {
+      setEditingUserBusy(false);
     }
   }
 
@@ -752,7 +874,7 @@ function App() {
         </head>
         <body>
           <div class="report-header">
-            <h2>Democratic Socialist Republic of Sri Lanka · Ministry of Public Administration</h2>
+            <h2>Democratic Socialist Republic of Sri Lanka · Foreign Visits & Official Leave Portal</h2>
             <h1>Foreign Visits & Official Leave Master Audit Report</h1>
             <div style="font-size:11px;color:#64748b;">Statutory Records under Establishments Code Chp. XII and Foreign Travel Regulations</div>
           </div>
@@ -804,14 +926,15 @@ function App() {
     const isOfficial = r.leave_type === 'Official duty';
     const d = r.details || {};
     const clearances = Array.isArray(d.secretariatClearances) ? d.secretariatClearances : [];
+    const secretaryClearance = getRequestApproval(r, 'secretary');
+    const presidentialDecision = getRequestApproval(r, 'president');
     const hasDeptHeadCompleted = Boolean(d.departmentHeadEndorsement && (d.departmentHeadEndorsement.signature || d.departmentHeadEndorsement.myNo));
     const hasSecretaryCompleted = Boolean(
-      d.secretaryApproval?.signature ||
-      d.secretaryApproval?.signatoryName ||
-      d.secretaryApproval?.letterNumber ||
-      d.secretaryApproval?.signedAt ||
-      clearances.some(c => (c.role === 'secretary' || c.role === 'authorized_official') && (c.signature || c.decision)) ||
-      (r.status === 'Approved' || r.status === 'Pending Presidential Approval')
+      secretaryClearance?.signature ||
+      secretaryClearance?.signatoryName ||
+      secretaryClearance?.letterNumber ||
+      secretaryClearance?.signedAt ||
+      secretaryClearance?.decision
     );
     const hasClearanceCompleted = Boolean(clearances.length > 0 && clearances.some(c => c.signature || c.decision));
     const subjectOfficerClearance = clearances.find(c => c.role === 'reviewer') || (d.officerCompleted ? {
@@ -823,21 +946,12 @@ function App() {
       forwardedToTitle: clearances[0]?.forwardedToTitle || 'Assistant Secretary'
     } : null);
     const intermediateClearances = clearances.filter(c => ['assistant_secretary', 'senior_assistant_secretary', 'additional_secretary'].includes(c.role));
-    const secretaryClearance = clearances.find(c => c.role === 'secretary' || c.decision === 'approve') || d.secretaryApproval || (r.status === 'Approved' ? {
-      userName: 'වරුෂණ ශ්‍රී ධනපාල',
-      userDesignation: 'ලේකම් (Secretary), සිවිල් ආරක්ෂක අමාත්‍යාංශය',
-      ministryName: 'සිවිල් ආරක්ෂක අමාත්‍යාංශය',
-      submissionText: 'ඉහත නම් සඳහන් නිලධාරියාගේ විදේශ නිවාඩු ඉල්ලීම නිර්දේශ කරනු ලබන අතර ඔබගේ අනුමැතිය සඳහා කාරුණිකව ඉදිරිපත් කරමි.',
-      date: r.updated_at?.slice(0, 10) || ''
-    } : null);
-    const presidentialDecision = d.presidentialDecision || (d.secretariatClearances && d.secretariatClearances.find(c => c.role === 'president'));
-
     const deptEndorsement = d.departmentHeadEndorsement || {};
     const activeSalutation = (deptEndorsement.officerSalutation && deptEndorsement.officerSalutation !== 'Mr./Mrs./Miss')
       ? deptEndorsement.officerSalutation
-      : (r.applicant_salutation || d.salutation || 'Mr.');
-    const sinhalaHonorificPossessive = activeSalutation === 'Mrs.' ? 'මහත්මියගේ' : (activeSalutation === 'Miss' ? 'මෙනවියගේ' : 'මහතාගේ');
-    const tamilSalutation = activeSalutation === 'Mrs.' ? 'திருமதி' : (activeSalutation === 'Miss' ? 'செல்வி' : 'திரு.');
+      : (r.applicant_salutation || d.salutation || '');
+    const sinhalaHonorificPossessive = activeSalutation === 'Mrs.' ? 'මහත්මියගේ' : (activeSalutation === 'Miss' ? 'මෙනවියගේ' : (activeSalutation === 'Mr.' ? 'මහතාගේ' : 'නිලධාරියාගේ'));
+    const tamilSalutation = activeSalutation === 'Mrs.' ? 'திருமதி' : (activeSalutation === 'Miss' ? 'செல்வி' : (activeSalutation === 'Mr.' ? 'திரு.' : ''));
 
     printWin.document.write(`
       <!DOCTYPE html>
@@ -994,28 +1108,27 @@ function App() {
                 </p>
                 <p style="margin: 0; font-size: 10px;">
                   I forward herewith two copies of the leave application of ${activeSalutation} <span style="border-bottom: 1px dotted #000; font-weight: bold; padding: 0 6px;">${r.applicant_name}</span>.<br>
-                  I certify that acting arrangements have been made and that there is no disciplinary action pending or contemplated against this officer.
+                  Acting arrangements: ${d.departmentHeadEndorsement.actingArrangementsCertified ? 'certified' : 'not certified'}. Disciplinary clearance: ${d.departmentHeadEndorsement.noDisciplinaryActionCertified ? 'certified' : 'not certified'}.
                 </p>
               </div>
 
               <!-- Clause 2 -->
               <div style="margin-bottom: 16px; font-size: 11px; line-height: 1.4;">
                 <p style="margin: 0 0 4px;">
-                  2. ආයතන සංග්‍රහයේ XV වැනි පරිච්ඡේදයේ 10: 1 වැනි වගන්තිය යටතේ අග්‍රාමාත්‍යවරයාගේ අවසරය ලබා ගෙන තිබේ.
+                  2. ආයතන සංග්‍රහයේ XV වැනි පරිච්ඡේදයේ 10: 1 වැනි වගන්තිය යටතේ අග්‍රාමාත්‍ය අවසර තත්ත්වය.
                 </p>
                 <p style="margin: 0 0 4px; color: #475569; font-size: 10px;">
-                  தாபனக் கோவையின் XV ஆம் அத்தியாயத்தின் 10.1 ஆம் பிரிவின் பிரகாரம் பிரதம அமைச்சரின் அனுமதி பெறப்பட்டுள்ளது.
+                  தாபனக் கோவையின் XV ஆம் அத்தியாயம் 10:1 இன் பிரதமர் அனுமதி நிலை.
                 </p>
                 <p style="margin: 0; font-size: 10px;">
-                  Prime Minister's permission has been obtained in terms of Chapter XV - 10: 1 of the Establishments Code.
-                  <strong>(${d.departmentHeadEndorsement.primeMinisterPermission === 'obtained' ? 'Obtained' : 'Not Applicable'})</strong>
+                  ${d.departmentHeadEndorsement.primeMinisterPermission === 'obtained' ? 'Prime Minister permission has been obtained in terms of Chapter XV - 10: 1 of the Establishments Code.' : d.departmentHeadEndorsement.primeMinisterPermission === 'not_applicable' ? 'Prime Minister permission is recorded as not applicable.' : 'Prime Minister permission status has not been recorded.'}
                 </p>
               </div>
 
               <!-- Clause 3 -->
               <div style="margin-bottom: 24px; font-size: 11px; line-height: 1.5;">
                 <p style="margin: 0 0 4px;">
-                  3. නිවාඩු නිර්දේශ කරමි / නො කරමි * &nbsp;&nbsp;&nbsp; <strong>[ ${d.departmentHeadEndorsement.recommendation === 'recommended' ? 'නිවාඩු නිර්දේශ කරමි (RECOMMENDED)' : 'නිවාඩු නිර්දේශ නො කරමි (NOT RECOMMENDED)'} ]</strong>
+                  3. නිවාඩු නිර්දේශය * &nbsp;&nbsp;&nbsp; <strong>[ ${d.departmentHeadEndorsement.recommendation === 'recommended' ? 'නිවාඩු නිර්දේශ කරමි (RECOMMENDED)' : d.departmentHeadEndorsement.recommendation === 'not_recommended' ? 'නිවාඩු නිර්දේශ නො කරමි (NOT RECOMMENDED)' : 'සටහන් කර නැත (NOT RECORDED)'} ]</strong>
                 </p>
                 <p style="margin: 0 0 4px; color: #475569; font-size: 10px;">
                   விடுதலையை விதந்துரைக்கிறேன் / விதந்துரைக்கவில்லை *
@@ -1052,7 +1165,7 @@ function App() {
                   <div style="display: flex; justify-content: flex-end; margin-bottom: 20px; font-size: 11px;">
                     <div>
                       my no.} <span style="display: inline-block; border-bottom: 1px dotted #000; min-width: 150px; padding: 0 4px; font-weight: bold;">
-                        ${secretaryClearance?.myNo || (r.status === 'Approved' ? `MCS/SEC/${new Date().getFullYear()}/FV-${String(r.id).padStart(4, '0')}` : '...........................')}
+                        ${secretaryClearance?.myNo || '...........................'}
                       </span>
                     </div>
                   </div>
@@ -1068,9 +1181,9 @@ function App() {
                     <div style="border-bottom: 1px dotted #000; width: 250px; margin: 0 auto 6px;"></div>
                     <div>
                       ${
-                        r.status === 'Approved' || secretaryClearance?.decision === 'approve'
+                        secretaryClearance?.decision === 'approve'
                           ? 'Leave is <strong style="text-decoration: underline; color: #16a34a;">approved</strong> / <span style="text-decoration: line-through; color: #94a3b8;">not approved</span>'
-                          : r.status === 'Rejected' || secretaryClearance?.decision === 'reject'
+                          : secretaryClearance?.decision === 'reject'
                           ? 'Leave is <span style="text-decoration: line-through; color: #94a3b8;">approved</span> / <strong style="text-decoration: underline; color: #dc2626;">not approved</strong>'
                           : 'Leave is approved/not approved'
                       }
@@ -1081,7 +1194,7 @@ function App() {
                     <div style="font-size: 11px;">
                       <div>
                         Date} <span style="display: inline-block; border-bottom: 1px dotted #000; min-width: 120px; padding: 0 4px;">
-                          ${secretaryClearance?.date || (r.status === 'Approved' ? r.updated_at?.slice(0, 10) : '...........................')}
+                          ${secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || '...........................'}
                         </span>
                       </div>
                       <div style="margin-top: 14px; font-size: 10px; color: #475569; font-style: italic;">
@@ -1092,7 +1205,7 @@ function App() {
                     <div style="text-align: center; font-size: 10.5px; line-height: 1.35;">
                       ${secretaryClearance?.signature ? `<img src="${secretaryClearance.signature}" style="max-height: 44px; display: block; margin: 0 auto 4px;" alt="Secretary Signature" />` : '<div style="height: 32px; border-bottom: 1px dotted #000; width: 170px; margin: 0 auto 4px;"></div>'}
                       <div style="border-top: 1px dotted #000; padding-top: 4px;">
-                        ${secretaryClearance?.userName ? `<strong style="display: block; font-size: 10px;">${secretaryClearance.userName}</strong>` : (r.status === 'Approved' ? '<strong style="display: block; font-size: 10px;">වරුෂණ ශ්‍රී ධනපාල</strong>' : '')}
+                        ${secretaryClearance?.userName ? `<strong style="display: block; font-size: 10px;">${secretaryClearance.userName}</strong>` : ''}
                         <strong>Secretary.</strong><br />
                         ministry of <span style="border-bottom: 1px dotted #000; padding: 0 4px; font-weight: bold;">${secretaryClearance?.ministryName || d.departmentHeadEndorsement?.ministryName || '...............................'}</span>
                       </div>
@@ -1256,14 +1369,14 @@ function App() {
 
                 <div style="display: flex; justify-content: space-between; align-items: flex-end; padding-top: 12px; border-top: 1px dashed #94a3b8;">
                   <div style="font-size: 10.5px; line-height: 1.5;">
-                    <div><strong>දිනය (Date):</strong> ${secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || (r.status === 'Approved' ? r.updated_at?.slice(0, 10) : '........................')}</div>
+                    <div><strong>දිනය (Date):</strong> ${secretaryClearance?.date || secretaryClearance?.timestamp?.slice(0, 10) || '........................'}</div>
                   </div>
                   <div style="text-align: center; font-size: 10.5px; line-height: 1.4;">
                     ${secretaryClearance?.signature ? `<img src="${secretaryClearance.signature}" style="max-height: 48px; max-width: 170px; display: block; margin: 0 auto 4px;" alt="Secretary Signature" />` : '<div style="height: 36px; border-bottom: 1px dotted #000; width: 170px; margin-bottom: 4px;"></div>'}
                     <div style="border-top: 1px dotted #000; padding-top: 4px; font-weight: bold;">
-                      ${secretaryClearance?.userName || secretaryClearance?.signatoryName || 'වරුෂණ ශ්‍රී ධනපාල'}<br>
+                      ${secretaryClearance?.userName || secretaryClearance?.signatoryName || '—'}<br>
                       <span style="font-weight: normal; font-size: 9.5px;">ලේකම්</span><br>
-                      <span style="font-weight: normal; font-size: 9.5px;">සිවිල් ආරක්ෂක අමාත්‍යාංශය</span>
+                      <span style="font-weight: normal; font-size: 9.5px;">${secretaryClearance?.ministryName || d.ministry || d.department || r.department_name || '—'}</span>
                     </div>
                   </div>
                 </div>
@@ -1276,12 +1389,12 @@ function App() {
                   <span style="font-size: 9.5px; color: #64748b; font-weight: 600;">Final Constitutional Authority</span>
                 </div>
                 <div style="margin: 6px 0 10px; font-size: 12px; display: flex; gap: 20px; align-items: center;">
-                  <div style="font-weight: 700; color: ${(presidentialDecision?.decision === 'approve' || (!presidentialDecision && r.status === 'Approved')) ? '#15803d' : '#64748b'};">
-                    <span style="font-size: 14px;">${(presidentialDecision?.decision === 'approve' || (!presidentialDecision && r.status === 'Approved')) ? '☑' : '☐'}</span>
+                  <div style="font-weight: 700; color: ${presidentialDecision?.decision === 'approve' ? '#15803d' : '#64748b'};">
+                    <span style="font-size: 14px;">${presidentialDecision?.decision === 'approve' ? '☑' : '☐'}</span>
                     <span style="margin-left: 4px;">"නිවාඩුව අනුමත කරමි"</span>
                   </div>
-                  <div style="font-weight: 700; color: ${(presidentialDecision?.decision === 'reject' || (!presidentialDecision && r.status === 'Rejected')) ? '#b91c1c' : '#64748b'};">
-                    <span style="font-size: 14px;">${(presidentialDecision?.decision === 'reject' || (!presidentialDecision && r.status === 'Rejected')) ? '☑' : '☐'}</span>
+                  <div style="font-weight: 700; color: ${presidentialDecision?.decision === 'reject' ? '#b91c1c' : '#64748b'};">
+                    <span style="font-size: 14px;">${presidentialDecision?.decision === 'reject' ? '☑' : '☐'}</span>
                     <span style="margin-left: 4px;">"නිවාඩු අනුමත නොකරමි"</span>
                   </div>
                 </div>
@@ -1292,14 +1405,14 @@ function App() {
                 ` : ''}
                 <div style="display: flex; justify-content: space-between; align-items: flex-end; padding-top: 8px; border-top: 1px dashed #cbd5e1;">
                   <div style="font-size: 10px; line-height: 1.6; color: #1e293b;">
-                    <div><strong>නම (Name):</strong> ${presidentialDecision?.userName || ((presidentialDecision || r.status === 'Approved') ? 'අතිගරු ජනාධිපතිතුමා' : '........................................')}</div>
-                    <div><strong>දිනය (Date):</strong> ${presidentialDecision?.date || presidentialDecision?.timestamp?.slice(0, 10) || (r.status === 'Approved' ? r.updated_at?.slice(0, 10) : '........................')}</div>
+                    <div><strong>නම (Name):</strong> ${presidentialDecision?.userName || '—'}</div>
+                    <div><strong>දිනය (Date):</strong> ${presidentialDecision?.date || presidentialDecision?.timestamp?.slice(0, 10) || '........................'}</div>
                   </div>
                   <div style="text-align: center; font-size: 10px; line-height: 1.35;">
                     ${presidentialDecision?.signature ? `<img src="${presidentialDecision.signature}" style="max-height: 46px; max-width: 170px; display: block; margin: 0 auto 4px;" alt="President Signature" />` : '<div style="height: 36px; border-bottom: 1px dotted #000; width: 170px; margin: 0 auto 4px;"></div>'}
                     <div style="border-top: 1px dotted #000; padding-top: 4px; font-weight: bold;">
                       (Name / Date / signature)<br>
-                      <span style="font-size: 11px; color: #0f172a;">ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය</span>
+                      <span style="font-size: 11px; color: #0f172a;">${presidentialDecision?.userDesignation || presidentialDecision?.ministry || ''}</span>
                     </div>
                   </div>
                 </div>
@@ -1322,11 +1435,14 @@ function App() {
         language={language}
         setLanguage={setLanguage}
         t={t}
-        onLogin={(session) => {
+        onLogin={(session, loginPurpose) => {
           localStorage.setItem('portal-token', session.token);
           localStorage.setItem('portal-user', JSON.stringify(session.user));
           setUser(session.user);
           setToken(session.token);
+          if (loginPurpose === 'department-nominations' || loginPurpose === 'erd-portal') setActiveNav('department_nominations');
+          else if (loginPurpose === 'erd-supervision' && session.user.role === 'supervisor') setActiveNav('supervisor_dashboard');
+          else if (loginPurpose === 'erd-supervision' && session.user.role === 'erd') setActiveNav('officer_tracking');
         }}
       />
     );
@@ -1334,14 +1450,19 @@ function App() {
 
   const isApplicant = user.role === 'applicant';
   const isAdmin = user.role === 'admin';
+  const isSupervisor = user.role === 'supervisor';
+  const isErd = user.role === 'erd';
+  const isTrackingViewer = isSupervisor || isErd;
   const isDeptHead = user.role === 'department_head';
   const isReviewer = user.role === 'reviewer';
   const isSecretariat = ['assistant_secretary', 'senior_assistant_secretary', 'additional_secretary', 'secretary'].includes(user.role);
   const isAuthority = ['authorized_official', 'minister', 'president'].includes(user.role);
   const canReviewOrApprove = isAdmin || isDeptHead || isReviewer || isSecretariat || isAuthority;
+  const canSubmitRequest = Boolean(user) && !isErd;
+  const canAccessNominations = isAdmin || isDeptHead || isTrackingViewer;
 
-  const activeApplicantRequest = isApplicant
-    ? (requests.find((r) => r.id === applicantTrackId) || requests[0] || null)
+  const activeApplicantRequest = canSubmitRequest
+    ? (requests.find((r) => r.id === applicantTrackId) || requests.find((r) => r.applicant_id === user.id) || null)
     : null;
 
   // Counts
@@ -1404,6 +1525,7 @@ function App() {
     const matchesSearch = `${u.name} ${u.email} ${u.role}`.toLowerCase().includes(userSearch.toLowerCase());
     let matchesRole = true;
     if (userRoleFilter === 'admin') matchesRole = u.role === 'admin';
+    else if (userRoleFilter === 'supervisor') matchesRole = u.role === 'supervisor';
     else if (userRoleFilter === 'reviewer') matchesRole = u.role === 'reviewer';
     else if (userRoleFilter === 'authority') matchesRole = ['authorized_official', 'minister', 'president'].includes(u.role);
     else if (userRoleFilter === 'applicant') matchesRole = u.role === 'applicant';
@@ -1436,6 +1558,39 @@ function App() {
             {t.overview}
           </button>
 
+          {isSupervisor && (
+            <button
+              className={activeNav === 'supervisor_dashboard' ? 'nav-item active' : 'nav-item'}
+              onClick={() => setActiveNav('supervisor_dashboard')}
+            >
+              <span className="nav-icon"><Users size={17} /></span>
+              {language === 'en' ? 'Supervisor Dashboard' : 'අධීක්ෂක Dashboard'}
+              {pendingCount > 0 && <span className="nav-count">{pendingCount}</span>}
+            </button>
+          )}
+
+          {isTrackingViewer && (
+            <button
+              className={activeNav === 'officer_tracking' ? 'nav-item active' : 'nav-item'}
+              onClick={() => setActiveNav('officer_tracking')}
+            >
+              <span className="nav-icon"><UserCheck size={17} /></span>
+              {language === 'en' ? 'Officer Tracking' : 'නිලධාරී නිරීක්ෂණය'}
+            </button>
+          )}
+
+          {canAccessNominations && (
+            <button
+              className={activeNav === 'department_nominations' ? 'nav-item active' : 'nav-item'}
+              onClick={() => setActiveNav('department_nominations')}
+            >
+              <span className="nav-icon"><Send size={17} /></span>
+              {isDeptHead
+                ? (language === 'en' ? 'Department Nominations' : 'දෙපාර්තමේන්තු නාමයෝජනා')
+                : (language === 'en' ? 'Training Nominations' : 'පුහුණු නාමයෝජනා')}
+            </button>
+          )}
+
           {/* 2. APPROVALS / MY REQUESTS */}
           {canReviewOrApprove ? (
             <button
@@ -1458,14 +1613,33 @@ function App() {
 
           {/* 3. ADD USER (Admin Only) */}
           {isAdmin && (
-            <button
-              className={activeNav === 'users' ? 'nav-item active' : 'nav-item'}
-              onClick={() => setActiveNav('users')}
-            >
-              <span className="nav-icon"><UserPlus size={17} /></span>
-              {t.addUser}
-              {users.length > 0 && <span className="nav-count">{users.length}</span>}
-            </button>
+            <>
+              <button
+                className={activeNav === 'users' && newUserRole !== 'supervisor' ? 'nav-item active' : 'nav-item'}
+                onClick={() => {
+                  setActiveNav('users');
+                  setNewUserRole('applicant');
+                }}
+              >
+                <span className="nav-icon"><UserPlus size={17} /></span>
+                {t.addUser}
+                {users.length > 0 && <span className="nav-count">{users.length}</span>}
+              </button>
+              <button
+                className={activeNav === 'users' && newUserRole === 'supervisor' ? 'nav-item active' : 'nav-item'}
+                onClick={() => {
+                  setActiveNav('users');
+                  setNewUserRole('supervisor');
+                  setUserRoleFilter('supervisor');
+                  setNewUserName('');
+                  setNewUserEmail('');
+                  setUserFormError('');
+                }}
+              >
+                <span className="nav-icon"><UserPlus size={17} /></span>
+                {language === 'en' ? 'Add Supervisor' : 'අධීක්ෂකයෙකු එක් කරන්න'}
+              </button>
+            </>
           )}
 
           {/* 4. ALL REPORTS */}
@@ -1527,6 +1701,9 @@ function App() {
             <span className="crumb-slash">/</span>
             <strong>
               {activeNav === 'overview' && t.overview.toUpperCase()}
+              {activeNav === 'supervisor_dashboard' && (language === 'en' ? 'SUPERVISOR DASHBOARD' : 'අධීක්ෂක Dashboard')}
+              {activeNav === 'officer_tracking' && (language === 'en' ? 'OFFICER TRACKING' : 'නිලධාරී නිරීක්ෂණය')}
+              {activeNav === 'department_nominations' && (language === 'en' ? 'TRAINING NOMINATIONS' : 'පුහුණු නාමයෝජනා')}
               {activeNav === 'approvals' && t.approvals.toUpperCase()}
               {activeNav === 'users' && (language === 'en' ? 'USER MANAGEMENT & ADD USER' : 'පරිශීලක කළමනාකරණය')}
               {activeNav === 'reports' && (language === 'en' ? 'ALL REPORTS' : 'සියලු වාර්තා')}
@@ -1662,7 +1839,7 @@ function App() {
                       </button>
                     </div>
                   )}
-                  {isApplicant && (
+                  {canSubmitRequest && (
                     <button className="primary-button" onClick={() => setShowLeaveTypeModal(true)}>
                       <FilePlus2 size={16} />
                       {t.newRequest}
@@ -1711,7 +1888,7 @@ function App() {
               </div>
 
               {/* Applicant Live Process Status Tracker */}
-              {isApplicant && (
+              {canSubmitRequest && (
                 <ApplicantLiveProcessTracker
                   request={activeApplicantRequest}
                   language={language}
@@ -2012,22 +2189,126 @@ function App() {
           )}
 
           {/* ========================================================= */}
+          {/* SUPERVISOR DASHBOARD */}
+          {/* ========================================================= */}
+          {activeNav === 'supervisor_dashboard' && (isSupervisor || isAdmin) && (
+            <div>
+              <div className="page-heading">
+                <div>
+                  <div className="eyebrow">{language === 'en' ? 'SUPERVISOR WORKSPACE' : 'අධීක්ෂක ක්‍රියාකාරිත්වය'}</div>
+                  <h1>{language === 'en' ? 'Supervisor Dashboard' : 'අධීක්ෂක Dashboard'}</h1>
+                  <p>
+                    {isAdmin && supervisorDashboard?.supervisor
+                      ? `${supervisorDashboard.supervisor.name} — ${language === 'en' ? 'Assigned departments and applications' : 'назнач department සහ ඉල්ලීම්'}`
+                      : (language === 'en' ? 'Applications from your assigned departments.' : 'ඔබට назнач කළ දෙපාර්තමේන්තු වල ඉල්ලීම්.')}
+                  </p>
+                </div>
+              </div>
+
+              <div className="summary-grid" style={{ marginBottom: '22px' }}>
+                {(() => {
+                  const supervisorRequests = isAdmin
+                    ? (supervisorDashboard?.requests || [])
+                    : requests;
+                  const assignedDepartments = isAdmin
+                    ? (supervisorDashboard?.departments || [])
+                    : departments.filter((department) => requests.some((request) => request.department_id === department.id));
+                  return (
+                    <>
+                      <article className="metric">
+                        <div className="metric-top"><span>{language === 'en' ? 'Assigned Departments' : 'назнач Departments'}</span><Building2 size={16} /></div>
+                        <strong>{assignedDepartments.length.toString().padStart(2, '0')}</strong>
+                        <small>{language === 'en' ? 'Departments in scope' : 'කාර්යමාන දෙපාර්තමේන්තු'}</small>
+                      </article>
+                      <article className="metric accent-yellow">
+                        <div className="metric-top"><span>{language === 'en' ? 'Applications' : 'ඉල්ලීම්'}</span><FileText size={16} /></div>
+                        <strong>{supervisorRequests.length.toString().padStart(2, '0')}</strong>
+                        <small>{language === 'en' ? 'All assigned applications' : 'සියලු назнач ඉල්ලීම්'}</small>
+                      </article>
+                      <article className="metric accent-green">
+                        <div className="metric-top"><span>{language === 'en' ? 'Approved' : 'අනුමත'}</span><CheckCircle2 size={16} /></div>
+                        <strong>{supervisorRequests.filter((request) => request.status === 'Approved').length.toString().padStart(2, '0')}</strong>
+                        <small>{language === 'en' ? 'Completed approvals' : 'අනුමත ඉල්ලීම්'}</small>
+                      </article>
+                      <article className="metric accent-red">
+                        <div className="metric-top"><span>{language === 'en' ? 'In Process' : 'අඛණ්ඩව'}</span><Clock size={16} /></div>
+                        <strong>{supervisorRequests.filter((request) => request.status?.startsWith('Pending')).length.toString().padStart(2, '0')}</strong>
+                        <small>{language === 'en' ? 'Awaiting next action' : 'ඉදිරි ක්‍රියාව බලාපොරොත්තුවෙන්'}</small>
+                      </article>
+                    </>
+                  );
+                })()}
+              </div>
+
+              <section className="panel-card">
+                <h3 className="panel-title">{language === 'en' ? 'Assigned Department Applications' : 'назнач දෙපාර්තමේන්තු ඉල්ලීම්'}</h3>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>{language === 'en' ? 'REFERENCE' : 'යොමු අංකය'}</th>
+                        <th>{language === 'en' ? 'OFFICER' : 'නිලධාරියා'}</th>
+                        <th>{language === 'en' ? 'DEPARTMENT' : 'දෙපාර්තමේන්තුව'}</th>
+                        <th>{language === 'en' ? 'DESTINATION' : 'ගමනාන්තය'}</th>
+                        <th>{language === 'en' ? 'STATUS' : 'තත්වය'}</th>
+                        <th style={{ textAlign: 'right' }}>{language === 'en' ? 'ACTION' : 'ක්‍රියාව'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(isAdmin ? (supervisorDashboard?.requests || []) : requests).map((request) => (
+                        <tr key={request.id}>
+                          <td><strong>FV-{String(request.id).padStart(4, '0')}</strong></td>
+                          <td>{request.applicant_name}</td>
+                          <td>{request.department_name || request.details?.department || '—'}</td>
+                          <td>{request.destination}</td>
+                          <td><span className="status-badge">{t.statuses[request.status] || request.status}</span></td>
+                          <td style={{ textAlign: 'right' }}>
+                            <button className="icon-button" title="Open details" onClick={() => handleOpenRequest(request)}>
+                              <ArrowRight size={15} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {(isAdmin ? (supervisorDashboard?.requests || []) : requests).length === 0 && (
+                    <div className="empty-state">{language === 'en' ? 'No applications found in assigned departments.' : 'назнач දෙපාර්තමේන්තු සඳහා ඉල්ලීම් නැත.'}</div>
+                  )}
+
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeNav === 'officer_tracking' && isTrackingViewer && (
+            <OfficerTrackingDashboard
+              requests={requests}
+              language={language}
+              onOpenRequest={handleOpenRequest}
+            />
+          )}
+
+          {activeNav === 'department_nominations' && canAccessNominations && (
+            <NominationPortal user={user} token={token} language={language} />
+          )}
+
+          {/* ========================================================= */}
           {/* VIEW 2: APPROVALS / REVIEW QUEUE */}
           {/* ========================================================= */}
-          {(activeNav === 'approvals' || (activeNav === 'requests' && isApplicant)) && (
+          {(activeNav === 'approvals' || (activeNav === 'requests' && (isApplicant || isSupervisor))) && (
             <div>
               <div className="page-heading">
                 <div>
                   <div className="eyebrow">{language === 'en' ? 'GOVERNANCE & REVIEW QUEUE' : 'අනුමත කිරීම් පෝලිම'}</div>
-                  <h1>{isApplicant ? t.requests : t.reviewQueue}</h1>
-                  <p>{isApplicant ? t.track : t.reviewQueueDesc}</p>
+                  <h1>{canSubmitRequest && !canReviewOrApprove ? t.requests : (isApplicant ? t.requests : t.reviewQueue)}</h1>
+                  <p>{canSubmitRequest && !canReviewOrApprove ? t.track : (isApplicant ? t.track : t.reviewQueueDesc)}</p>
                 </div>
                 <div className="heading-actions">
                   <span className="role-pill">
                     <ShieldCheck size={14} />
                     {t.roleNames[user.role] || user.role}
                   </span>
-                  {isApplicant && (
+                  {canSubmitRequest && (
                     <button className="primary-button" onClick={() => setShowLeaveTypeModal(true)}>
                       <FilePlus2 size={16} />
                       {t.newRequest}
@@ -2037,7 +2318,7 @@ function App() {
               </div>
 
               {/* Applicant Live Process Status Tracker */}
-              {isApplicant && (
+              {canSubmitRequest && (
                 <ApplicantLiveProcessTracker
                   request={activeApplicantRequest}
                   language={language}
@@ -2083,7 +2364,7 @@ function App() {
                 </div>
 
                 {/* Stage Filter Tabs */}
-                {!isApplicant && (
+                {canReviewOrApprove && (
                   <div className="table-toolbar">
                     <div className="tabs">
                       <button
@@ -2360,6 +2641,19 @@ function App() {
                     <Users size={14} />
                     {users.length} {language === 'en' ? 'Total Officers' : 'නිලධාරීන්'}
                   </span>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => {
+                      setNewUserRole('supervisor');
+                      setNewUserName('');
+                      setNewUserEmail('');
+                      setUserFormError('');
+                    }}
+                  >
+                    <UserPlus size={15} />
+                    {language === 'en' ? 'Add Supervisor' : 'අධීක්ෂකයෙකු එක් කරන්න'}
+                  </button>
                 </div>
               </div>
 
@@ -2403,12 +2697,109 @@ function App() {
               </div>
 
               {/* Two Column Layout: Add User Form on Left, Directory on Right */}
-              <div className="users-layout">
+              <div className={`users-layout ${newUserRole === 'supervisor' ? 'supervisor-layout' : ''}`}>
                 {/* Form Card */}
                 <div className="panel-card">
-                  <h3 className="panel-title">{t.addNewUserTitle}</h3>
-                  <p className="panel-desc">{t.addNewUserDesc}</p>
+                  <h3 className="panel-title">
+                    {newUserRole === 'supervisor'
+                      ? (language === 'en' ? 'Assign Supervisor to Departments' : 'අධීක්ෂකයා සහ දෙපාර්තමේන්තු සම්බන්ධ කිරීම')
+                      : t.addNewUserTitle}
+                  </h3>
+                  <p className="panel-desc">
+                    {newUserRole === 'supervisor'
+                      ? (language === 'en' ? 'Select a registered user and assign one or more departments.' : 'ලියාපදිංචි පරිශීලකයෙකු තෝරා එක් හෝ වැඩි ගණනක දෙපාර්තමේන්තු assign කරන්න.')
+                      : t.addNewUserDesc}
+                  </p>
 
+                  {newUserRole === 'supervisor' ? (
+                    <form className="user-form" onSubmit={handleAssignSupervisor}>
+                      <label className="field-label">
+                        <span>{language === 'en' ? 'Select Supervisor' : 'අධීක්ෂකයා තෝරන්න'} *</span>
+                        <select
+                          value={selectedSupervisorId}
+                          className="form-select"
+                          required
+                          onChange={(e) => {
+                            const supervisorId = e.target.value;
+                            setSelectedSupervisorId(supervisorId);
+                            setSelectedSupervisorDepartmentIds(
+                              supervisorAssignments
+                                .filter((assignment) => String(assignment.supervisor_id) === String(supervisorId))
+                                .map((assignment) => assignment.department_id)
+                            );
+                            setUserFormError('');
+                          }}
+                        >
+                          <option value="">
+                            {language === 'en' ? 'Choose a registered user' : 'ලියාපදිංචි පරිශීලකයෙකු තෝරන්න'}
+                          </option>
+                          {users
+                            .filter((registeredUser) => registeredUser.role !== 'admin')
+                            .map((registeredUser) => (
+                              <option key={registeredUser.id} value={registeredUser.id}>
+                                {registeredUser.name} — {registeredUser.email}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+
+                      <fieldset className="department-selection-field">
+                        <legend>
+                          {language === 'en' ? 'Departments' : 'දෙපාර්තමේන්තු'} *
+                          {selectedSupervisorDepartmentIds.length > 0 && (
+                            <span className="department-selection-count">
+                              {selectedSupervisorDepartmentIds.length} {language === 'en' ? 'selected' : 'තෝරාගත්'}
+                            </span>
+                          )}
+                        </legend>
+                        {departments.length === 0 ? (
+                          <div className="form-error">
+                            {language === 'en' ? 'No departments registered yet.' : 'දෙපාර්තමේන්තු තවම ලියාපදිංචි කර නැත.'}
+                          </div>
+                        ) : (
+                          <div className="department-selection-grid">
+                            {departments.map((department) => {
+                              const departmentId = Number(department.id);
+                              const checked = selectedSupervisorDepartmentIds.includes(departmentId);
+                              return (
+                                <label
+                                  key={department.id}
+                                  className={`department-option-card ${checked ? 'selected' : ''}`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={(e) => {
+                                      setSelectedSupervisorDepartmentIds((current) =>
+                                        e.target.checked
+                                          ? [...current, departmentId]
+                                          : current.filter((id) => id !== departmentId)
+                                      );
+                                    }}
+                                  />
+                                  <span>{department.name}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </fieldset>
+
+                      {userFormError && <div className="form-error">{userFormError}</div>}
+
+                      <button
+                        type="submit"
+                        className="primary-button"
+                        disabled={supervisorFormBusy || departments.length === 0}
+                        style={{ marginTop: '8px', width: '100%' }}
+                      >
+                        <UserPlus size={16} />
+                        {supervisorFormBusy
+                          ? '...'
+                          : (language === 'en' ? 'Assign Supervisor' : 'අධීක්ෂකය තෝරා ගන්න')}
+                      </button>
+                    </form>
+                  ) : (
                   <form className="user-form" onSubmit={handleAddUser}>
                     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(135px, 145px) 1fr', gap: '10px' }}>
                       <label className="field-label">
@@ -2416,8 +2807,10 @@ function App() {
                         <select
                           value={newUserSalutation}
                           onChange={(e) => setNewUserSalutation(e.target.value)}
+                          required
                           className="form-select"
                         >
+                          <option value="">{language === 'si' ? '-- තෝරන්න --' : '-- Select --'}</option>
                           <option value="Mr.">{language === 'si' ? 'Mr. (මයා)' : 'Mr.'}</option>
                           <option value="Mrs.">{language === 'si' ? 'Mrs. (මිය)' : 'Mrs.'}</option>
                           <option value="Miss">{language === 'si' ? 'Miss (මෙනවිය)' : 'Miss'}</option>
@@ -2451,29 +2844,51 @@ function App() {
                       <select
                         value={newUserRole}
                         className="form-select"
-                        onChange={(e) => {
-                          const r = e.target.value;
-                          setNewUserRole(r);
-                          if (r === 'president' && !newUserName) {
-                            setNewUserName('අතිගරු ජනාධිපතිතුමා');
-                          } else if (r === 'secretary' && !newUserName) {
-                            setNewUserName('වරුෂණ ශ්‍රී ධනපාල');
-                          }
-                        }}
+                        onChange={(e) => setNewUserRole(e.target.value)}
                       >
-                        <option value="applicant">{t.roleNames.applicant} (Officer submitting requests)</option>
-                        <option value="department_head">{t.roleNames.department_head} (Head of Dept - Est. Code XV 10:1)</option>
-                        <option value="reviewer">{t.roleNames.reviewer} (Subject Officer - Note Sheet / Verification)</option>
-                        <option value="assistant_secretary">{t.roleNames.assistant_secretary}</option>
-                        <option value="senior_assistant_secretary">{t.roleNames.senior_assistant_secretary}</option>
-                        <option value="additional_secretary">{t.roleNames.additional_secretary}</option>
-                        <option value="secretary">{t.roleNames.secretary} (Submits to Hon. President)</option>
-                        <option value="president">{t.roleNames.president} (Final Approval & Executive Order)</option>
-                        <option value="minister">{t.roleNames.minister} (Cabinet Minister)</option>
-                        <option value="authorized_official">{t.roleNames.authorized_official} (Director General / Official)</option>
-                        <option value="admin">{t.roleNames.admin} (Full Administrator)</option>
+                        <optgroup label={language === 'en' ? 'Portal accounts' : 'ද්වාර ගිණුම්'}>
+                          <option value="applicant">{t.roleNames.applicant} — Foreign Leave Request</option>
+                          <option value="erd">{t.roleNames.erd} — ERD Portal & Leave Supervision</option>
+                          <option value="department_head">{t.roleNames.department_head} — Department Nominations</option>
+                        </optgroup>
+                        <optgroup label={language === 'en' ? 'Leave approval workflow' : 'නිවාඩු අනුමත කිරීමේ ක්‍රියාවලිය'}>
+                          <option value="supervisor">{t.roleNames.supervisor} — assign a registered user to departments</option>
+                          <option value="reviewer">{t.roleNames.reviewer} (Subject Officer - Note Sheet / Verification)</option>
+                          <option value="assistant_secretary">{t.roleNames.assistant_secretary}</option>
+                          <option value="senior_assistant_secretary">{t.roleNames.senior_assistant_secretary}</option>
+                          <option value="additional_secretary">{t.roleNames.additional_secretary}</option>
+                          <option value="secretary">{t.roleNames.secretary} (Submits to Hon. President)</option>
+                          <option value="president">{t.roleNames.president} (Final Approval & Executive Order)</option>
+                          <option value="minister">{t.roleNames.minister} (Cabinet Minister)</option>
+                          <option value="authorized_official">{t.roleNames.authorized_official} (Director General / Official)</option>
+                          <option value="admin">{t.roleNames.admin} (Full Administrator)</option>
+                        </optgroup>
                       </select>
                     </label>
+
+                    {['applicant', 'department_head'].includes(newUserRole) && (
+                      <label className="field-label">
+                        <span>{language === 'en' ? 'Department / Institution' : 'දෙපාර්තමේන්තුව / ආයතනය'} *</span>
+                        <select
+                          required
+                          value={newUserDepartmentId}
+                          className="form-select"
+                          onChange={(e) => setNewUserDepartmentId(e.target.value)}
+                        >
+                          <option value="">{language === 'en' ? 'Select a department' : 'දෙපාර්තමේන්තුවක් තෝරන්න'}</option>
+                          {departments.map((department) => (
+                            <option key={department.id} value={department.id}>{department.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    {newUserRole === 'department_head' && departments.find((department) => String(department.id) === newUserDepartmentId)?.head_user_id && (
+                      <div className="form-error">
+                        {language === 'en'
+                          ? 'This department already has an assigned head. Creating this account will replace the active head for new routing.'
+                          : 'මෙම දෙපාර්තමේන්තුවට දැනටමත් ප්‍රධානියෙකු ඇත. මෙම ගිණුම සෑදීමෙන් නව යොමු කිරීම් සඳහා ප්‍රධානියා වෙනස් වේ.'}
+                      </div>
+                    )}
 
                     <label className="field-label">
                       {t.temporaryPassword} *
@@ -2509,6 +2924,7 @@ function App() {
                       {userFormBusy ? '...' : t.addUserBtn}
                     </button>
                   </form>
+                  )}
 
                   <div style={{ marginTop: '20px', padding: '12px', background: '#f8fafc', borderRadius: '6px', fontSize: '10px', color: '#64748b', lineHeight: 1.5 }}>
                     <strong style={{ color: '#1e293b', display: 'block', marginBottom: '4px' }}>
@@ -2563,6 +2979,13 @@ function App() {
                       {t.roleNames.reviewer}
                     </button>
                     <button
+                      className={`filter-button ${userRoleFilter === 'supervisor' ? 'active' : ''}`}
+                      onClick={() => setUserRoleFilter('supervisor')}
+                      style={{ background: userRoleFilter === 'supervisor' ? '#edf3ff' : '#fff', color: userRoleFilter === 'supervisor' ? '#1552d1' : '#55645c' }}
+                    >
+                      {t.roleNames.supervisor}
+                    </button>
+                    <button
                       className={`filter-button ${userRoleFilter === 'authority' ? 'active' : ''}`}
                       onClick={() => setUserRoleFilter('authority')}
                       style={{ background: userRoleFilter === 'authority' ? '#edf3ff' : '#fff', color: userRoleFilter === 'authority' ? '#1552d1' : '#55645c' }}
@@ -2606,6 +3029,25 @@ function App() {
                               </span>
                             </td>
                             <td style={{ textAlign: 'right' }}>
+                              <button
+                                className="icon-button"
+                                title={language === 'en' ? 'Edit User' : 'පරිශීලක සංස්කරණය'}
+                                onClick={() => openEditUser(u)}
+                                style={{ color: '#1552d1', marginRight: '6px' }}
+                              >
+                                <Edit3 size={15} />
+                              </button>
+                              {u.role === 'supervisor' && (
+                                <button
+                                  className="secondary-button"
+                                  title={language === 'en' ? 'Open Supervisor Dashboard' : 'අධීක්ෂක Dashboard විවෘත කරන්න'}
+                                  onClick={() => openSupervisorDashboard(u.id)}
+                                  style={{ marginRight: '6px', padding: '6px 8px', fontSize: '10px' }}
+                                >
+                                  <LayoutDashboard size={13} />
+                                  {language === 'en' ? 'Supervisor Dashboard' : 'Dashboard'}
+                                </button>
+                              )}
                               {u.id !== user.id ? (
                                 <button
                                   className="icon-button"
@@ -2881,7 +3323,146 @@ function App() {
       </main>
 
       {/* MODALS */}
-      {/* 1. BILINGUAL LEAVE TYPE QUESTION MODAL */}
+      {/* 1. ADMIN USER EDIT MODAL */}
+      {editingUser && (
+        <div
+          style={{
+            position: 'fixed', inset: 0, zIndex: 1000,
+            background: 'rgba(15, 23, 42, .45)', display: 'grid', placeItems: 'center', padding: '20px'
+          }}
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setEditingUser(null);
+          }}
+        >
+          <form
+            onSubmit={handleSaveEditedUser}
+            style={{
+              width: 'min(620px, 100%)', maxHeight: '92vh', overflowY: 'auto',
+              background: '#fff', borderRadius: '10px', boxShadow: '0 25px 80px rgba(15,23,42,.25)'
+            }}
+          >
+            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '18px 22px', borderBottom: '1px solid #e2e8f0' }}>
+              <div>
+                <div className="eyebrow">{language === 'en' ? 'USER MANAGEMENT' : 'පරිශීලක කළමනාකරණය'}</div>
+                <h2 style={{ margin: '4px 0 0', fontSize: '18px' }}>{language === 'en' ? 'Edit User Account' : 'පරිශීලක ගිණුම සංස්කරණය'}</h2>
+              </div>
+              <button type="button" className="icon-button" onClick={() => setEditingUser(null)}><X size={18} /></button>
+            </header>
+
+            <div className="user-form" style={{ padding: '20px 22px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', gap: '10px' }}>
+                <label className="field-label">
+                  {language === 'en' ? 'Title' : 'ගෞරව නාමය'} *
+                  <select className="form-select" value={editingUser.salutation} onChange={(e) => setEditingUser((current) => ({ ...current, salutation: e.target.value }))}>
+                    <option value="">{language === 'si' ? '-- තෝරන්න --' : '-- Select --'}</option>
+                    <option value="Mr.">Mr.</option>
+                    <option value="Mrs.">Mrs.</option>
+                    <option value="Miss">Miss</option>
+                  </select>
+                </label>
+                <label className="field-label">
+                  {t.fullName} *
+                  <input required value={editingUser.name} onChange={(e) => setEditingUser((current) => ({ ...current, name: e.target.value }))} />
+                </label>
+              </div>
+
+              <label className="field-label">
+                {t.officialEmail} *
+                <input type="email" required value={editingUser.email} onChange={(e) => setEditingUser((current) => ({ ...current, email: e.target.value }))} />
+              </label>
+
+              <label className="field-label">
+                {t.designatedRole} *
+                <select
+                  className="form-select"
+                  value={editingUser.role}
+                  onChange={(e) => setEditingUser((current) => ({ ...current, role: e.target.value }))}
+                >
+                  <option value="applicant">{t.roleNames.applicant}</option>
+                  <option value="supervisor">{t.roleNames.supervisor}</option>
+                  <option value="erd">{t.roleNames.erd}</option>
+                  <option value="department_head">{t.roleNames.department_head}</option>
+                  <option value="reviewer">{t.roleNames.reviewer}</option>
+                  <option value="assistant_secretary">{t.roleNames.assistant_secretary}</option>
+                  <option value="senior_assistant_secretary">{t.roleNames.senior_assistant_secretary}</option>
+                  <option value="additional_secretary">{t.roleNames.additional_secretary}</option>
+                  <option value="secretary">{t.roleNames.secretary}</option>
+                  <option value="authorized_official">{t.roleNames.authorized_official}</option>
+                  <option value="minister">{t.roleNames.minister}</option>
+                  <option value="president">{t.roleNames.president}</option>
+                  <option value="admin">{t.roleNames.admin}</option>
+                </select>
+              </label>
+
+              {editingUser.role !== 'supervisor' && (
+                <label className="field-label">
+                  {language === 'en' ? 'Department / Institution' : 'දෙපාර්තමේන්තුව / ආයතනය'}
+                  <select
+                    className="form-select"
+                    value={editingUser.departmentId || ''}
+                    required={['applicant', 'department_head'].includes(editingUser.role)}
+                    onChange={(e) => setEditingUser((current) => ({ ...current, departmentId: e.target.value }))}
+                  >
+                    <option value="">{language === 'en' ? 'No department' : 'දෙපාර්තමේන්තුවක් නැත'}</option>
+                    {departments.map((department) => (
+                      <option key={department.id} value={department.id}>{department.name}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {editingUser.role === 'supervisor' && (
+                <fieldset className="department-selection-field">
+                  <legend>
+                    {language === 'en' ? 'Assigned Departments' : 'назнач කරන ලද දෙපාර්තමේන්තු'} *
+                  </legend>
+                  <div className="department-selection-grid">
+                    {departments.map((department) => {
+                      const checked = (editingUser.departmentIds || []).includes(department.id);
+                      return (
+                        <label key={department.id} className={`department-option-card ${checked ? 'selected' : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(event) => setEditingUser((current) => ({
+                              ...current,
+                              departmentIds: event.target.checked
+                                ? [...(current.departmentIds || []), department.id]
+                                : (current.departmentIds || []).filter((id) => id !== department.id)
+                            }))}
+                          />
+                          <span>{department.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              )}
+
+              <label className="field-label">
+                {language === 'en' ? 'New Password (leave blank to keep current)' : 'නව මුරපදය (වෙනස් නොකිරීමට හිස්ව තබන්න)'}
+                <input
+                  type="password"
+                  value={editingUser.password || ''}
+                  onChange={(e) => setEditingUser((current) => ({ ...current, password: e.target.value }))}
+                  placeholder="••••••••"
+                />
+              </label>
+
+              {userFormError && <div className="form-error">{userFormError}</div>}
+            </div>
+
+            <footer style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', padding: '14px 22px', borderTop: '1px solid #e2e8f0' }}>
+              <button type="button" className="secondary-button" onClick={() => setEditingUser(null)}>{t.cancel}</button>
+              <button type="submit" className="primary-button" disabled={editingUserBusy}>
+                {editingUserBusy ? '...' : (language === 'en' ? 'Save Changes' : 'වෙනස්කම් සුරකින්න')}
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
+
+      {/* 2. BILINGUAL LEAVE TYPE QUESTION MODAL */}
       {showLeaveTypeModal && (
         <LeaveTypeQuestionModal
           language={language}
@@ -3048,12 +3629,16 @@ function App() {
 // AUTH PAGE: Sign In (no role selection) & Applicant Registration
 // =========================================================================
 function AuthPage({ language, setLanguage, t, onLogin }) {
-  const [authMode, setAuthMode] = useState('signin'); // 'signin' or 'register'
+  const [authMode, setAuthMode] = useState('signin'); // 'signin', 'register', or 'forgot'
+  const [portalModule, setPortalModule] = useState('landing');
+  const [loginPurpose, setLoginPurpose] = useState('foreign-leave');
 
   // Sign In state
-  const [email, setEmail] = useState('officer@foring.gov.lk');
-  const [password, setPassword] = useState('Demo@123');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showSignInPassword, setShowSignInPassword] = useState(false);
+  const [demoAccounts, setDemoAccounts] = useState([]);
+  const [demoError, setDemoError] = useState('');
 
   // Registration state (Applicant only)
   const [regSalutation, setRegSalutation] = useState('Mr.');
@@ -3061,11 +3646,43 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regConfirmPassword, setRegConfirmPassword] = useState('');
+  const [regDepartments, setRegDepartments] = useState([]);
+  const [regDepartmentId, setRegDepartmentId] = useState('');
   const [showRegPassword, setShowRegPassword] = useState(false);
   const [showRegConfirmPassword, setShowRegConfirmPassword] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [forgotToken, setForgotToken] = useState('');
+  const [forgotPassword, setForgotPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [forgotStep, setForgotStep] = useState('request');
+  const [forgotOtp, setForgotOtp] = useState('');
+  const [forgotVerificationId, setForgotVerificationId] = useState('');
+  const [forgotSuccess, setForgotSuccess] = useState('');
+  const [regStep, setRegStep] = useState('form');
+  const [regOtp, setRegOtp] = useState('');
+  const [regVerificationId, setRegVerificationId] = useState('');
 
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    async function fetchRegistrationDepartments() {
+      try {
+        const response = await fetch('/api/departments/public');
+        if (response.ok) setRegDepartments(await response.json());
+      } catch (reason) {
+        console.error('Failed to load registration departments', reason);
+      }
+    }
+    fetchRegistrationDepartments();
+    fetch('/api/demo-accounts')
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Could not load demo accounts.');
+        setDemoAccounts(data);
+      })
+      .catch((reason) => setDemoError(reason.message || 'Could not load demo accounts.'));
+  }, []);
 
   async function handleLogin(event) {
     event.preventDefault();
@@ -3079,9 +3696,96 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Unable to sign in.');
-      onLogin(data);
+      if (loginPurpose === 'erd-supervision' && !['admin', 'erd', 'supervisor'].includes(data.user.role)) {
+        throw new Error('Use an ERD Officer, Supervisor, or Administrator account for this portal.');
+      }
+      if (loginPurpose === 'erd-portal' && !['admin', 'erd'].includes(data.user.role)) {
+        throw new Error('Use an ERD Officer or Administrator account for this portal.');
+      }
+      if (loginPurpose === 'department-nominations' && !['admin', 'department_head'].includes(data.user.role)) {
+        throw new Error('Use a Department Head or Administrator account for this portal.');
+      }
+      onLogin(data, loginPurpose);
     } catch (reason) {
       setError(t.errors[reason.message] || reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDemoLogin(accountId) {
+    setBusy(true);
+    setError('');
+    setDemoError('');
+    try {
+      const response = await fetch('/api/auth/demo-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accountId })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Unable to open demo account.');
+      onLogin(data, loginPurpose);
+    } catch (reason) {
+      setDemoError(reason.message || 'Unable to open demo account.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleForgotRequest(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: forgotEmail })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Unable to create password reset.');
+      setForgotVerificationId(String(data.verificationId));
+      setForgotToken('');
+      setForgotStep('reset');
+      setError('');
+    } catch (reason) {
+      setError(reason.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleForgotReset(event) {
+    event.preventDefault();
+    if (forgotPassword !== forgotConfirmPassword) {
+      setError(t.passMismatch);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const response = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          verificationId: Number(forgotVerificationId),
+          otp: forgotOtp,
+          password: forgotPassword,
+          confirmPassword: forgotConfirmPassword
+        })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Unable to reset password.');
+      setPassword(forgotPassword);
+      setAuthMode('signin');
+      setForgotStep('request');
+      setForgotPassword('');
+      setForgotConfirmPassword('');
+      setError('');
+      setForgotSuccess(language === 'en' ? 'Password reset successfully. Sign in with your new password.' : 'මුරපදය සාර්ථකව වෙනස් කරන ලදි.');
+    } catch (reason) {
+      setError(reason.message);
     } finally {
       setBusy(false);
     }
@@ -3096,19 +3800,33 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
     setBusy(true);
     setError('');
     try {
-      const response = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          salutation: regSalutation,
-          name: regName,
-          email: regEmail,
-          password: regPassword
-        })
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Unable to register account.');
-      onLogin(data);
+      if (regStep === 'form') {
+        const response = await fetch('/api/auth/register/request-otp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            salutation: regSalutation,
+            name: regName,
+            email: regEmail,
+            password: regPassword,
+            departmentId: Number(regDepartmentId)
+          })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Unable to send registration OTP.');
+        setRegVerificationId(String(data.verificationId));
+        setRegStep('otp');
+        setError('');
+      } else {
+        const response = await fetch('/api/auth/register/verify-otp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ verificationId: Number(regVerificationId), otp: regOtp })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'Unable to verify registration OTP.');
+        onLogin(data, loginPurpose);
+      }
     } catch (reason) {
       setError(reason.message);
     } finally {
@@ -3147,13 +3865,59 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
       {/* Right Login / Register Panel */}
       <div className="login-panel">
         <div className="login-card" style={{ width: 'min(400px, 100%)' }}>
-          <div className="login-emblem">
-            <div className="crest large"><span>ශ්‍රී</span></div>
-            <span>OFFICIAL PORTAL</span>
-          </div>
+          {portalModule === 'leave' && (
+            <div className="login-emblem">
+              <button
+                type="button"
+                className="service-back-button"
+                onClick={() => { setPortalModule('landing'); setLoginPurpose('foreign-leave'); setAuthMode('signin'); setError(''); }}
+                title={language === 'en' ? 'Back to services' : 'සේවා වෙත ආපසු'}
+              >
+                ←
+              </button>
+              <div className="crest large"><span>ශ්‍රී</span></div>
+              <span>OFFICIAL PORTAL</span>
+            </div>
+          )}
+
+          {portalModule === 'landing' && (
+            <div className="portal-service-menu">
+              <div className="login-emblem">
+                <div className="crest large"><span>ශ්‍රී</span></div>
+                <span>OFFICIAL PORTAL</span>
+              </div>
+              <div className="portal-service-heading">
+                <div className="eyebrow">{language === 'en' ? 'DIGITAL SERVICES' : 'ඩිජිටල් සේවා'}</div>
+                <h2>{language === 'en' ? 'Select a service' : 'සේවාවක් තෝරන්න'}</h2>
+                <p>{language === 'en' ? 'Choose the portal you want to access.' : 'ඔබට පිවිසීමට අවශ්‍ය අංශය තෝරන්න.'}</p>
+              </div>
+              <div className="portal-service-buttons">
+                <button type="button" className="portal-service-button" onClick={() => { setLoginPurpose('erd-portal'); setPortalModule('leave'); setAuthMode('signin'); setError(''); }}>
+                  <span className="portal-service-icon">ERD</span>
+                  <span><strong>ERD Portal</strong><small>{language === 'en' ? 'Publish training calls and review department nominations' : 'පුහුණු කැඳවීම් ප්‍රකාශ කර දෙපාර්තමේන්තු නාමයෝජනා පරීක්ෂා කරන්න'}</small></span>
+                  <ArrowRight size={16} />
+                </button>
+                <button type="button" className="portal-service-button" onClick={() => { setLoginPurpose('foreign-leave'); setPortalModule('leave'); setAuthMode('signin'); setError(''); }}>
+                  <span className="portal-service-icon leave">FL</span>
+                  <span><strong>Foreign Leave Request</strong><small>{language === 'en' ? 'Sign in or register' : 'පිවිසෙන්න හෝ ලියාපදිංචි වන්න'}</small></span>
+                  <ArrowRight size={16} />
+                </button>
+                <button type="button" className="portal-service-button" onClick={() => { setLoginPurpose('erd-supervision'); setPortalModule('leave'); setAuthMode('signin'); setError(''); }}>
+                  <span className="portal-service-icon">ERD</span>
+                  <span><strong>ERD Leave Supervision</strong><small>{language === 'en' ? 'Sign in to track applications' : 'අයදුම්පත් නිරීක්ෂණය සඳහා පිවිසෙන්න'}</small></span>
+                  <ArrowRight size={16} />
+                </button>
+                <button type="button" className="portal-service-button" onClick={() => { setLoginPurpose('department-nominations'); setPortalModule('leave'); setAuthMode('signin'); setError(''); }}>
+                  <span className="portal-service-icon leave">DN</span>
+                  <span><strong>Department Nominations</strong><small>{language === 'en' ? 'Receive calls and submit officer nominations' : 'කැඳවීම් ලබාගෙන නිලධාරීන් නම් කරන්න'}</small></span>
+                  <ArrowRight size={16} />
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Toggle between Sign In and Applicant Registration */}
-          <div className="auth-toggle">
+          {portalModule === 'leave' && loginPurpose === 'foreign-leave' && <div className="auth-toggle">
             <button
               type="button"
               className={authMode === 'signin' ? 'active' : ''}
@@ -3169,13 +3933,16 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
               <UserPlus size={13} style={{ display: 'inline', marginRight: '4px', verticalAlign: 'middle' }} />
               {t.registerTab}
             </button>
-          </div>
+          </div>}
 
           {/* 1. SIGN IN FORM (No role dropdown!) */}
-          {authMode === 'signin' && (
+          {portalModule === 'leave' && authMode === 'signin' && (
             <div>
               <h2>{t.chooseRole}</h2>
               <p className="login-description">{t.signSubtitle}</p>
+              {forgotSuccess && (
+                <div className="form-success" style={{ marginBottom: '12px' }}>{forgotSuccess}</div>
+              )}
 
               <form onSubmit={handleLogin}>
                 <label className="field-label">
@@ -3220,8 +3987,24 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
                 </button>
               </form>
 
-              {/* Sample accounts quick-fill buttons */}
-              <div className="demo-box" style={{ display: 'block', marginTop: '16px' }}>
+              <div style={{ textAlign: 'right', marginTop: '8px' }}>
+                <button
+                  type="button"
+                  style={{ background: 'none', border: 'none', color: '#155eef', fontSize: '11px', fontWeight: 600, cursor: 'pointer' }}
+                  onClick={() => {
+                    setAuthMode('forgot');
+                    setForgotEmail(email);
+                    setForgotStep('request');
+                    setForgotSuccess('');
+                    setError('');
+                  }}
+                >
+                  {language === 'en' ? 'Forgot password?' : 'මුරපදය අමතකද?'}
+                </button>
+              </div>
+
+              {/* Demo accounts are stored in the database and available only in development. */}
+              {loginPurpose === 'foreign-leave' && <div className="demo-box" style={{ display: 'block', marginTop: '16px' }}>
                 <div className="demo-heading" style={{ marginBottom: '6px' }}>
                   <ShieldCheck size={14} />
                   {t.sample}
@@ -3230,24 +4013,27 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
                   {t.demoHint}
                 </p>
                 <div className="auth-sample-grid">
-                  {sampleUsers.map((su) => (
+                  {demoAccounts.map((account) => (
                     <div
-                      key={su.role}
+                      key={account.id}
                       className="sample-user-chip"
-                      onClick={() => {
-                        setEmail(su.email);
-                        setPassword(su.pass);
-                        setError('');
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleDemoLogin(account.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') handleDemoLogin(account.id);
                       }}
                     >
-                      <strong>{language === 'en' ? su.label : su.labelSi}</strong>
-                      <span>{su.email}</span>
+                      <strong>{account.display_label}</strong>
+                      <span>{account.email}</span>
                     </div>
                   ))}
+                  {!demoAccounts.length && <span>{demoError || 'No demo accounts are configured in the database.'}</span>}
                 </div>
-              </div>
+                {demoError && demoAccounts.length > 0 && <div className="form-error">{demoError}</div>}
+              </div>}
 
-              <div style={{ textAlign: 'center', marginTop: '14px' }}>
+              {loginPurpose === 'foreign-leave' && <div style={{ textAlign: 'center', marginTop: '14px' }}>
                 <button
                   type="button"
                   style={{ background: 'none', border: 'none', color: '#155eef', fontSize: '11px', fontWeight: 600, cursor: 'pointer' }}
@@ -3255,12 +4041,94 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
                 >
                   {t.needAccount} →
                 </button>
+              </div>}
+            </div>
+          )}
+
+          {/* 2. FORGOT PASSWORD */}
+          {portalModule === 'leave' && authMode === 'forgot' && (
+            <div>
+              <h2>{language === 'en' ? 'Reset your password' : 'මුරපදය යළි සකසන්න'}</h2>
+              <p className="login-description">
+                {language === 'en'
+                  ? 'Enter your official email, then create a new password with the generated reset token.'
+                  : 'ඔබගේ නිල ඊමේල් ලිපිනය ඇතුළත් කර, reset token එක භාවිතයෙන් නව මුරපදයක් සකසන්න.'}
+              </p>
+
+              {forgotStep === 'request' ? (
+                <form onSubmit={handleForgotRequest}>
+                  <label className="field-label">
+                    {t.email} *
+                    <input
+                      type="email"
+                      required
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      placeholder="e.g. officer@foring.gov.lk"
+                    />
+                  </label>
+                  {error && <div className="form-error">{error}</div>}
+                  <button className="login-submit" type="submit" disabled={busy}>
+                    {busy ? '…' : (language === 'en' ? 'Create Reset Token' : 'Reset Token සාදන්න')}
+                    <ArrowRight size={16} />
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleForgotReset}>
+                  <label className="field-label">
+                    {language === 'en' ? 'Email OTP' : 'Email OTP'} *
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={forgotOtp}
+                      onChange={(e) => setForgotOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="Enter 6-digit OTP"
+                    />
+                  </label>
+                  <label className="field-label">
+                    {language === 'en' ? 'New Password' : 'නව මුරපදය'} *
+                    <input
+                      type="password"
+                      required
+                      value={forgotPassword}
+                      onChange={(e) => setForgotPassword(e.target.value)}
+                      placeholder="At least 6 characters"
+                    />
+                  </label>
+                  <label className="field-label">
+                    {language === 'en' ? 'Confirm New Password' : 'නව මුරපදය තහවුරු කරන්න'} *
+                    <input
+                      type="password"
+                      required
+                      value={forgotConfirmPassword}
+                      onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                      placeholder="Repeat new password"
+                    />
+                  </label>
+                  {error && <div className="form-error">{error}</div>}
+                  <button className="login-submit" type="submit" disabled={busy}>
+                    {busy ? '…' : (language === 'en' ? 'Reset Password' : 'මුරපදය යළි සකසන්න')}
+                    <ArrowRight size={16} />
+                  </button>
+                </form>
+              )}
+
+              <div style={{ textAlign: 'center', marginTop: '14px' }}>
+                <button
+                  type="button"
+                  style={{ background: 'none', border: 'none', color: '#155eef', fontSize: '11px', fontWeight: 600, cursor: 'pointer' }}
+                  onClick={() => { setAuthMode('signin'); setForgotStep('request'); setError(''); }}
+                >
+                  ← {language === 'en' ? 'Back to Sign In' : 'පිවිසුමට ආපසු'}
+                </button>
               </div>
             </div>
           )}
 
-          {/* 2. APPLICANT REGISTRATION FORM */}
-          {authMode === 'register' && (
+          {/* 3. APPLICANT REGISTRATION FORM */}
+          {portalModule === 'leave' && authMode === 'register' && (
             <div>
               <h2>{t.registerTab}</h2>
               <p className="login-description">{language === 'en' ? 'Create your official account to submit foreign leave applications.' : 'විදේශ සංචාර සහ නිල නිවාඩු ඉල්ලීම් ඉදිරිපත් කිරීමට නව ගිණුමක් සාදන්න.'}</p>
@@ -3270,6 +4138,39 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
                 {t.regNotice}
               </div>
 
+              {regStep === 'otp' ? (
+                <form onSubmit={handleRegister}>
+                  <div style={{ padding: '12px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', fontSize: '11px', color: '#1e40af', marginBottom: '14px' }}>
+                    {language === 'en'
+                      ? `A 6-digit OTP was sent to ${regEmail}.`
+                      : `${regEmail} වෙත අංක 6ක OTP එකක් යවන ලදී.`}
+                  </div>
+                  <label className="field-label">
+                    {language === 'en' ? 'Email OTP' : 'Email OTP'} *
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      required
+                      value={regOtp}
+                      onChange={(e) => setRegOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="Enter 6-digit OTP"
+                    />
+                  </label>
+                  {error && <div className="form-error">{error}</div>}
+                  <button className="login-submit" type="submit" disabled={busy}>
+                    {busy ? '…' : (language === 'en' ? 'Verify & Create Account' : 'OTP තහවුරු කර ගිණුම සාදන්න')}
+                    <ArrowRight size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    style={{ width: '100%', marginTop: '8px', background: 'none', border: 'none', color: '#155eef', fontSize: '11px', cursor: 'pointer' }}
+                    onClick={() => { setRegStep('form'); setRegOtp(''); setError(''); }}
+                  >
+                    ← {language === 'en' ? 'Edit registration details' : 'ලියාපදිංචි තොරතුරු සංස්කරණය'}
+                  </button>
+                </form>
+              ) : (
               <form onSubmit={handleRegister}>
                 <div style={{ display: 'grid', gridTemplateColumns: 'minmax(135px, 145px) 1fr', gap: '10px' }}>
                   <label className="field-label">
@@ -3305,6 +4206,25 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
                     onChange={(e) => setRegEmail(e.target.value)}
                     placeholder="e.g. officer@foring.gov.lk"
                   />
+                </label>
+
+                <label className="field-label">
+                  {language === 'en' ? 'Department / Institution' : 'දෙපාර්තමේන්තුව / ආයතනය'} *
+                  <select
+                    required
+                    value={regDepartmentId}
+                    onChange={(e) => setRegDepartmentId(e.target.value)}
+                    className="form-select"
+                  >
+                    <option value="">
+                      {language === 'en' ? 'Select your department / institution' : 'ඔබ සේවය කරන දෙපාර්තමේන්තුව / ආයතනය තෝරන්න'}
+                    </option>
+                    {regDepartments.map((department) => (
+                      <option key={department.id} value={department.id}>
+                        {department.name}
+                      </option>
+                    ))}
+                  </select>
                 </label>
 
                 <label className="field-label">
@@ -3358,6 +4278,7 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
                   <Check size={16} />
                 </button>
               </form>
+              )}
 
               <div style={{ textAlign: 'center', marginTop: '14px' }}>
                 <button
@@ -3396,15 +4317,15 @@ function DetailModal({
 }) {
   const d = request.details || (request.applicant_name ? request : {});
   const clearances = Array.isArray(d.secretariatClearances) ? d.secretariatClearances : [];
+  const secretaryApproval = getRequestApproval(request, 'secretary');
   const hasOfficeUsePart = Boolean(d.officerCompleted || d.officerAssessment?.total || d.officerSignature);
   const hasDeptHeadPart = Boolean(d.departmentHeadEndorsement && (d.departmentHeadEndorsement.signature || d.departmentHeadEndorsement.myNo));
   const hasSecretaryPart = Boolean(
-    d.secretaryApproval?.signature ||
-    d.secretaryApproval?.signatoryName ||
-    d.secretaryApproval?.letterNumber ||
-    d.secretaryApproval?.signedAt ||
-    clearances.some(c => (c.role === 'secretary' || c.role === 'authorized_official') && (c.signature || c.decision)) ||
-    (request.status === 'Approved' || request.status === 'Pending Presidential Approval')
+    secretaryApproval?.signature ||
+    secretaryApproval?.signatoryName ||
+    secretaryApproval?.letterNumber ||
+    secretaryApproval?.signedAt ||
+    secretaryApproval?.decision
   );
   const hasClearanceSheetPart = Boolean(clearances.length > 0 && clearances.some(c => c.signature || c.decision));
 

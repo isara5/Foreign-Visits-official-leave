@@ -4,17 +4,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k \"npm:server\" \"npm:client\"",
+    "dev": "npm run seed:demo && concurrently -k \"npm:server\" \"npm:client\"",
+    "seed:demo": "node server/seed.js",
     "server": "node server/index.js",
     "client": "vite --host 0.0.0.0",
     "build": "vite build"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
+    "dotenv": "^18.0.10",
     "express": "^5.1.0",
     "jsonwebtoken": "^9.0.2",
     "jszip": "^3.10.2",
     "lucide-react": "^0.468.0",
+    "nodemailer": "^10.6.6",
     "pdf-lib": "^1.17.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

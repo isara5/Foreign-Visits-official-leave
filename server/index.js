@@ -1,111 +1,57 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { randomBytes, createHash } from 'node:crypto';
+import 'dotenv/config';
+import nodemailer from 'nodemailer';
 import { generateRequestZip } from './zip-generator.js';
+import { generateCoveringLetterDocx } from './word-generator.js';
+import { db } from './database.js';
 
 const app = express();
 const port = Number(process.env.PORT || 3001);
-const secret = process.env.JWT_SECRET || 'local-demo-secret-change-before-deploy';
-const databasePath = resolve('data/portal.sqlite');
-mkdirSync(dirname(databasePath), { recursive: true });
-const db = new DatabaseSync(databasePath);
-db.exec('PRAGMA journal_mode = WAL');
-db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    role TEXT NOT NULL,
-    password_hash TEXT NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS requests (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    applicant_id INTEGER NOT NULL REFERENCES users(id),
-    destination TEXT NOT NULL,
-    purpose TEXT NOT NULL,
-    start_date TEXT NOT NULL,
-    end_date TEXT NOT NULL,
-    leave_type TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'Pending Supervisor',
-    signature TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
-  CREATE TABLE IF NOT EXISTS approvals (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    request_id INTEGER NOT NULL REFERENCES requests(id),
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    decision TEXT NOT NULL,
-    note TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
-  CREATE TABLE IF NOT EXISTS request_views (
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    request_id INTEGER NOT NULL REFERENCES requests(id),
-    viewed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (user_id, request_id)
-  );
-  CREATE TABLE IF NOT EXISTS notifications (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER REFERENCES users(id),
-    role_target TEXT,
-    request_id INTEGER REFERENCES requests(id),
-    title TEXT NOT NULL,
-    message TEXT NOT NULL,
-    type TEXT NOT NULL DEFAULT 'application_received',
-    is_read INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
-  CREATE TABLE IF NOT EXISTS departments (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT UNIQUE NOT NULL,
-    head_user_id INTEGER REFERENCES users(id),
-    head_name TEXT NOT NULL,
-    head_email TEXT NOT NULL,
-    head_designation TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-  );
-`);
-const requestColumns = db.prepare('PRAGMA table_info(requests)').all().map((column) => column.name);
-if (!requestColumns.includes('details_json')) {
-  db.exec("ALTER TABLE requests ADD COLUMN details_json TEXT NOT NULL DEFAULT '{}'");
+if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET must be set in production.');
 }
-if (!requestColumns.includes('department_id')) {
-  db.exec('ALTER TABLE requests ADD COLUMN department_id INTEGER');
-}
-if (!requestColumns.includes('department_name')) {
-  db.exec('ALTER TABLE requests ADD COLUMN department_name TEXT');
-}
-if (!requestColumns.includes('department_head_id')) {
-  db.exec('ALTER TABLE requests ADD COLUMN department_head_id INTEGER');
-}
+const secret = process.env.JWT_SECRET || randomBytes(32).toString('hex');
+const erdTrackingDepartments = db.prepare(`
+  SELECT d.name
+  FROM erd_tracking_departments etd
+  JOIN departments d ON d.id = etd.department_id
+  ORDER BY d.name
+`).all().map((department) => department.name);
+const erdTrackingDepartmentNamesSql = erdTrackingDepartments.map(() => '?').join(', ') || 'NULL';
+const smtpConfigured = Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+const mailTransport = smtpConfigured
+  ? nodemailer.createTransport({
+      host: process.env.SMTP_HOST || 'smtp.gmail.com',
+      port: Number(process.env.SMTP_PORT || 587),
+      secure: Number(process.env.SMTP_PORT || 587) === 465,
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: String(process.env.SMTP_PASS || '').replace(/\s+/g, '')
+      },
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 30000
+    })
+  : null;
 
-const userColumns = db.prepare('PRAGMA table_info(users)').all().map((column) => column.name);
-if (!userColumns.includes('department_id')) {
-  db.exec('ALTER TABLE users ADD COLUMN department_id INTEGER');
+async function sendOtpEmail(email, otp, purpose) {
+  if (!mailTransport) {
+    throw new Error('SMTP email settings are not configured.');
+  }
+  const subject = purpose === 'register'
+    ? 'Verify your Foreign Visits Portal account'
+    : 'Reset your Foreign Visits Portal password';
+  await mailTransport.sendMail({
+    from: `"${process.env.SMTP_FROM_NAME || 'Foreign Visits Portal'}" <${process.env.SMTP_USER}>`,
+    to: email,
+    subject,
+    text: `Your verification OTP is ${otp}. It expires in 10 minutes.`,
+    html: `<p>Your verification OTP is:</p><h2 style="letter-spacing:4px">${otp}</h2><p>This code expires in 10 minutes.</p>`
+  });
 }
-if (!userColumns.includes('department_name')) {
-  db.exec('ALTER TABLE users ADD COLUMN department_name TEXT');
-}
-if (!userColumns.includes('designation')) {
-  db.exec('ALTER TABLE users ADD COLUMN designation TEXT');
-}
-if (!userColumns.includes('phone')) {
-  db.exec('ALTER TABLE users ADD COLUMN phone TEXT');
-}
-if (!userColumns.includes('signature')) {
-  db.exec('ALTER TABLE users ADD COLUMN signature TEXT');
-}
-if (!userColumns.includes('salutation')) {
-  db.exec("ALTER TABLE users ADD COLUMN salutation TEXT DEFAULT 'Mr.'");
-}
-try {
-  db.exec("UPDATE users SET salutation = 'Mrs.' WHERE lower(name) LIKE 'mrs.%' AND (salutation IS NULL OR salutation = 'Mr.')");
-  db.exec("UPDATE users SET salutation = 'Miss' WHERE lower(name) LIKE 'miss%' AND (salutation IS NULL OR salutation = 'Mr.')");
-} catch {}
-
 const MINISTERIAL_RANKS = {
   reviewer: 0,
   assistant_secretary: 1,
@@ -123,7 +69,7 @@ const ROLE_TITLES = {
   secretary: { en: 'Ministry Secretary', si: 'අමාත්‍යාංශ ලේකම්' },
   authorized_official: { en: 'Ministry Secretary / Authorized Officer', si: 'අමාත්‍යාංශ ලේකම් / බලයලත් නිලධාරී' },
   minister: { en: 'Hon. Minister', si: 'ගරු අමාත්‍යතුමා' },
-  president: { en: 'President & Ministry of Digital Economy', si: 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය' },
+  president: { en: 'President / Final Authority', si: 'ජනාධිපති / අවසන් තීරණ අධිකාරිය' },
 };
 
 const ROLE_TO_STATUS = {
@@ -136,138 +82,14 @@ const ROLE_TO_STATUS = {
   president: 'Pending Presidential Approval',
 };
 
-const seededUsers = [
-  ['Portal Administrator', 'admin@foring.gov.lk', 'admin', 'Admin@123', 'System Administrator', 'Mr.'],
-  ['Nimal Perera', 'officer@foring.gov.lk', 'applicant', 'Demo@123', 'Staff Officer', 'Mr.'],
-  ['Senior Reviewing Officer', 'reviewer@foring.gov.lk', 'reviewer', 'Demo@123', 'Subject Officer (Leave & Establishments)', 'Mr.'],
-  ['Mrs. D. M. K. Dissanayake', 'asst.sec@foring.gov.lk', 'assistant_secretary', 'Demo@123', 'Assistant Secretary (Administration)', 'Mrs.'],
-  ['Mr. W. A. Wickramasinghe', 'senior.asst.sec@foring.gov.lk', 'senior_assistant_secretary', 'Demo@123', 'Senior Assistant Secretary (Public Administration)', 'Mr.'],
-  ['Dr. K. T. Rajakaruna', 'addl.sec@foring.gov.lk', 'additional_secretary', 'Demo@123', 'Additional Secretary (HR & Establishments)', 'Mr.'],
-  ['වරුෂණ ශ්‍රී ධනපාල (Varushana Sri Dhanapala)', 'secretary@foring.gov.lk', 'secretary', 'Demo@123', 'ලේකම් (Secretary), සිවිල් ආරක්ෂක අමාත්‍යාංශය', 'Mr.'],
-  ['Director General (Authorized Official)', 'authorized@foring.gov.lk', 'authorized_official', 'Demo@123', 'Director General (Authorized Official)', 'Mr.'],
-  ['Hon. Minister of Public Administration', 'minister@foring.gov.lk', 'minister', 'Demo@123', 'Cabinet Minister', 'Mr.'],
-  ['අතිගරු ජනාධිපතිතුමා (President)', 'president@foring.gov.lk', 'president', 'Demo@123', 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය', 'Mr.'],
-];
-const addUser = db.prepare('INSERT INTO users (name, email, role, password_hash, designation, salutation) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(email) DO UPDATE SET role=excluded.role, name=excluded.name, password_hash=excluded.password_hash, designation=excluded.designation, salutation=COALESCE(users.salutation, excluded.salutation)');
-for (const [name, email, role, password, designation, salutation] of seededUsers) addUser.run(name, email, role, bcrypt.hashSync(password, 10), designation, salutation);
-
-// 9 Official Departments registered by Admin with dedicated Department Head accounts
-const initialDepartments = [
-  {
-    name: 'Sri Lanka Telecom and its Subsidiaries and Allied Institutions',
-    headName: 'Eng. Rohan Fernando',
-    headEmail: 'head.slt@foring.gov.lk',
-    headDesignation: 'Group Chief Executive Officer',
-    password: 'Demo@123',
-  },
-  {
-    name: 'Information and Communication Technology Agency and Allied Institutions',
-    headName: 'Dr. Mahinda Herath',
-    headEmail: 'head.icta@foring.gov.lk',
-    headDesignation: 'Chief Executive Officer',
-    password: 'Demo@123',
-  },
-  {
-    name: 'Sri Lanka Computer Emergency Readiness Team',
-    headName: 'Mr. Sunimal Jayasuriya',
-    headEmail: 'head.cert@foring.gov.lk',
-    headDesignation: 'Director / CEO - SLCERT',
-    password: 'Demo@123',
-  },
-  {
-    name: 'Data Protection Authority of Sri Lanka',
-    headName: 'Mr. Aruna De Silva',
-    headEmail: 'head.dpa@foring.gov.lk',
-    headDesignation: 'Director General - DPA',
-    password: 'Demo@123',
-  },
-  {
-    name: 'Information Technology Parks',
-    headName: 'Ms. Dilani Perera',
-    headEmail: 'head.itparks@foring.gov.lk',
-    headDesignation: 'Managing Director - IT Parks',
-    password: 'Demo@123',
-  },
-  {
-    name: 'Department of Registration of Person',
-    headName: 'Mr. Pradeep Saputhanthri',
-    headEmail: 'head.drp@foring.gov.lk',
-    headDesignation: 'Commissioner General of Registration of Persons',
-    password: 'Demo@123',
-  },
-  {
-    name: 'Telecommunication Regulatory Commission of Sri Lanka and Allied Institutions',
-    headName: 'Air Vice Marshal J. P. Wanigasooriya',
-    headEmail: 'head.trcsl@foring.gov.lk',
-    headDesignation: 'Director General - TRCSL',
-    password: 'Demo@123',
-  },
-  {
-    name: 'Colombo Lotus Tower Management Company (Pvt) Ltd',
-    headName: 'Major General (Retd) Prasad Samarasinghe',
-    headEmail: 'head.lotustower@foring.gov.lk',
-    headDesignation: 'Chief Executive Officer',
-    password: 'Demo@123',
-  },
-  {
-    name: 'Online Safety Commission (Pvt)',
-    headName: 'Mr. Priyantha Kariyawasam',
-    headEmail: 'head.osc@foring.gov.lk',
-    headDesignation: 'Chairman / Director General',
-    password: 'Demo@123',
-  },
-];
-
-for (const dept of initialDepartments) {
-  const cleanEmail = dept.headEmail.trim().toLowerCase();
-  const hash = bcrypt.hashSync(dept.password, 10);
-  let user = db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(cleanEmail);
-  if (!user) {
-    const res = db.prepare('INSERT INTO users (name, email, role, password_hash, designation, department_name) VALUES (?, ?, ?, ?, ?, ?)').run(
-      dept.headName,
-      cleanEmail,
-      'department_head',
-      hash,
-      dept.headDesignation,
-      dept.name
-    );
-    user = { id: Number(res.lastInsertRowid) };
-  } else {
-    db.prepare('UPDATE users SET name = ?, role = ?, designation = ?, department_name = ?, password_hash = ? WHERE id = ?').run(
-      dept.headName,
-      'department_head',
-      dept.headDesignation,
-      dept.name,
-      hash,
-      user.id
-    );
-  }
-
-  let existingDept = db.prepare('SELECT id FROM departments WHERE name = ?').get(dept.name);
-  if (!existingDept) {
-    const dRes = db.prepare('INSERT INTO departments (name, head_user_id, head_name, head_email, head_designation) VALUES (?, ?, ?, ?, ?)').run(
-      dept.name,
-      user.id,
-      dept.headName,
-      cleanEmail,
-      dept.headDesignation
-    );
-    const deptId = Number(dRes.lastInsertRowid);
-    db.prepare('UPDATE users SET department_id = ? WHERE id = ?').run(deptId, user.id);
-  } else {
-    db.prepare('UPDATE departments SET head_user_id = ?, head_name = ?, head_email = ?, head_designation = ? WHERE id = ?').run(
-      user.id,
-      dept.headName,
-      cleanEmail,
-      dept.headDesignation,
-      existingDept.id
-    );
-    db.prepare('UPDATE users SET department_id = ? WHERE id = ?').run(existingDept.id, user.id);
-  }
-}
-
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+function hasCompleteErdForm2(details) {
+  const form = details?.erdForm2;
+  const requiredFields = ['programTitle', 'programCode', 'programDuration', 'ministry', 'agency', 'nomineeName', 'emergencyContactName', 'academicQualificationsText'];
+  return Boolean(form && requiredFields.every((field) => typeof form[field] === 'string' && form[field].trim()));
+}
 
 function authenticate(req, res, next) {
   const token = req.headers.authorization?.replace(/^Bearer\s+/i, '') || req.query.token;
@@ -318,27 +140,169 @@ function sendNotification({ userIds = [], roleTarget = null, requestId = null, t
   }
 }
 
-app.post('/api/auth/register', (req, res) => {
-  const { name, email, password, salutation } = req.body || {};
+app.post('/api/auth/register/request-otp', async (req, res) => {
+  const { name, email, password, salutation, departmentId } = req.body || {};
   if (!name?.trim() || !email?.trim() || !password?.trim()) {
     return res.status(400).json({ error: 'Full name, email, and password are required.' });
+  }
+  if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  if (!departmentId) {
+    return res.status(400).json({ error: 'Please select the department or institution where you work.' });
+  }
+  const department = db.prepare('SELECT id, name FROM departments WHERE id = ?').get(Number(departmentId));
+  if (!department) {
+    return res.status(400).json({ error: 'The selected department is invalid.' });
   }
   const cleanEmail = email.trim().toLowerCase();
   const existing = db.prepare('SELECT id FROM users WHERE lower(email) = ?').get(cleanEmail);
   if (existing) {
     return res.status(400).json({ error: 'An account with this email already exists. Please sign in.' });
   }
-  const cleanSalutation = ['Mr.', 'Mrs.', 'Miss'].includes(salutation) ? salutation : 'Mr.';
-  const hash = bcrypt.hashSync(password, 10);
-  const result = db.prepare('INSERT INTO users (name, email, role, password_hash, salutation) VALUES (?, ?, ?, ?, ?)').run(
-    name.trim(),
-    cleanEmail,
-    'applicant',
-    hash,
-    cleanSalutation
+  const cleanSalutation = ['Mr.', 'Mrs.', 'Miss'].includes(salutation) ? salutation : '';
+  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const otpHash = createHash('sha256').update(otp).digest('hex');
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  db.prepare('UPDATE otp_verifications SET used_at = CURRENT_TIMESTAMP WHERE lower(email) = lower(?) AND purpose = ? AND used_at IS NULL').run(cleanEmail, 'register');
+  const verification = db.prepare(`
+    INSERT INTO otp_verifications (email, purpose, payload_json, otp_hash, expires_at)
+    VALUES (?, 'register', ?, ?, ?)
+  `).run(cleanEmail, JSON.stringify({
+    name: name.trim(),
+    passwordHash: bcrypt.hashSync(password, 10),
+    salutation: cleanSalutation,
+    departmentId: department.id,
+    departmentName: department.name
+  }), otpHash, expiresAt);
+
+  try {
+    await sendOtpEmail(cleanEmail, otp, 'register');
+  } catch (err) {
+    db.prepare('UPDATE otp_verifications SET used_at = CURRENT_TIMESTAMP WHERE id = ?').run(Number(verification.lastInsertRowid));
+    return res.status(502).json({ error: err.message || 'Failed to send OTP email.' });
+  }
+  res.status(200).json({ success: true, verificationId: Number(verification.lastInsertRowid), expiresInMinutes: 10, message: 'OTP sent to your email.' });
+});
+
+app.post('/api/auth/register/verify-otp', (req, res) => {
+  const verificationId = Number(req.body?.verificationId);
+  const otp = String(req.body?.otp || '').trim();
+  if (!verificationId || !/^\d{6}$/.test(otp)) return res.status(400).json({ error: 'Enter the 6-digit OTP.' });
+  const verification = db.prepare('SELECT * FROM otp_verifications WHERE id = ?').get(verificationId);
+  if (!verification) return res.status(404).json({ error: 'OTP verification not found.' });
+  if (verification.used_at) return res.status(400).json({ error: 'This OTP has already been used.' });
+  if (new Date(verification.expires_at).getTime() < Date.now()) return res.status(400).json({ error: 'OTP has expired. Please request a new one.' });
+  if (createHash('sha256').update(otp).digest('hex') !== verification.otp_hash) return res.status(400).json({ error: 'Invalid OTP.' });
+
+  let payload;
+  try { payload = JSON.parse(verification.payload_json); } catch { return res.status(400).json({ error: 'Invalid registration data.' }); }
+  const existing = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').get(verification.email);
+  if (existing) return res.status(400).json({ error: 'An account with this email already exists.' });
+
+  const result = db.prepare('INSERT INTO users (name, email, role, password_hash, salutation, department_id, department_name) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    payload.name, verification.email, 'applicant', payload.passwordHash, payload.salutation, payload.departmentId, payload.departmentName
   );
-  const profile = { id: Number(result.lastInsertRowid), name: name.trim(), email: cleanEmail, role: 'applicant', salutation: cleanSalutation };
+  db.prepare('UPDATE otp_verifications SET used_at = CURRENT_TIMESTAMP WHERE id = ?').run(verificationId);
+  const profile = {
+    id: Number(result.lastInsertRowid),
+    name: payload.name,
+    email: verification.email,
+    role: 'applicant',
+    salutation: payload.salutation,
+    department_id: payload.departmentId,
+    department_name: payload.departmentName
+  };
   res.status(201).json({ token: jwt.sign(profile, secret, { expiresIn: '8h' }), user: profile });
+});
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  if (!email) return res.status(400).json({ error: 'Please enter your official email.' });
+
+  const user = db.prepare('SELECT id, email FROM users WHERE lower(email) = lower(?)').get(email);
+  if (!user) {
+    return res.status(404).json({ error: 'No account was found with this email.' });
+  }
+
+  db.prepare('UPDATE otp_verifications SET used_at = CURRENT_TIMESTAMP WHERE lower(email) = lower(?) AND purpose = ? AND used_at IS NULL').run(email, 'reset');
+  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const otpHash = createHash('sha256').update(otp).digest('hex');
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+  const verification = db.prepare(`
+    INSERT INTO otp_verifications (email, purpose, payload_json, otp_hash, expires_at)
+    VALUES (?, 'reset', ?, ?, ?)
+  `).run(email, JSON.stringify({ userId: user.id }), otpHash, expiresAt);
+
+  try {
+    await sendOtpEmail(email, otp, 'reset');
+  } catch (err) {
+    db.prepare('UPDATE otp_verifications SET used_at = CURRENT_TIMESTAMP WHERE id = ?').run(Number(verification.lastInsertRowid));
+    return res.status(502).json({ error: err.message || 'Failed to send OTP email.' });
+  }
+
+  res.json({
+    success: true,
+    verificationId: Number(verification.lastInsertRowid),
+    expiresInMinutes: 10,
+    message: 'OTP sent to your email.'
+  });
+});
+
+app.post('/api/auth/reset-password', (req, res) => {
+  const verificationId = Number(req.body?.verificationId);
+  const otp = String(req.body?.otp || '').trim();
+  const password = String(req.body?.password || '');
+  const confirmPassword = String(req.body?.confirmPassword || '');
+  if (!verificationId || !/^\d{6}$/.test(otp)) return res.status(400).json({ error: 'Enter the 6-digit OTP.' });
+  if (password.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+  if (password !== confirmPassword) return res.status(400).json({ error: 'Passwords do not match.' });
+
+  const verification = db.prepare('SELECT * FROM otp_verifications WHERE id = ? AND purpose = ?').get(verificationId, 'reset');
+  if (!verification) return res.status(404).json({ error: 'OTP verification not found.' });
+  if (verification.used_at) return res.status(400).json({ error: 'This OTP has already been used.' });
+  if (new Date(verification.expires_at).getTime() < Date.now()) return res.status(400).json({ error: 'OTP has expired. Please request a new one.' });
+  if (createHash('sha256').update(otp).digest('hex') !== verification.otp_hash) return res.status(400).json({ error: 'Invalid OTP.' });
+  let payload;
+  try { payload = JSON.parse(verification.payload_json); } catch { return res.status(400).json({ error: 'Invalid reset data.' }); }
+
+  try {
+    db.exec('BEGIN');
+    db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(password, 10), payload.userId);
+    db.prepare('UPDATE otp_verifications SET used_at = CURRENT_TIMESTAMP WHERE id = ?').run(verificationId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: 'Failed to reset password.' });
+  }
+
+  res.json({ success: true, message: 'Password reset successfully.' });
+});
+
+app.get('/api/demo-accounts', (_req, res) => {
+  if (process.env.NODE_ENV === 'production') return res.json([]);
+  const accounts = db.prepare(`
+    SELECT u.id, u.email, u.role, da.display_label
+    FROM demo_accounts da
+    JOIN users u ON u.id = da.user_id
+    ORDER BY da.sort_order, da.display_label
+  `).all();
+  res.json(accounts);
+});
+
+app.post('/api/auth/demo-login', (req, res) => {
+  if (process.env.NODE_ENV === 'production') {
+    return res.status(404).json({ error: 'Demo access is unavailable.' });
+  }
+  const accountId = Number(req.body?.accountId);
+  const user = db.prepare(`
+    SELECT u.id, u.name, u.email, u.role, u.department_id, u.department_name,
+      u.designation, u.phone, u.signature, u.salutation
+    FROM demo_accounts da
+    JOIN users u ON u.id = da.user_id
+    WHERE da.user_id = ?
+  `).get(accountId);
+  if (!user) return res.status(404).json({ error: 'Demo account not found. Run npm run seed:demo first.' });
+  const profile = { ...user, salutation: user.salutation || '' };
+  res.json({ token: jwt.sign(profile, secret, { expiresIn: '8h' }), user: profile });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -355,7 +319,7 @@ app.post('/api/auth/login', (req, res) => {
     name: user.name,
     email: user.email,
     role: user.role,
-    salutation: user.salutation || 'Mr.',
+    salutation: user.salutation || '',
     department_id: user.department_id || null,
     department_name: user.department_name || null,
     designation: user.designation || null,
@@ -363,6 +327,242 @@ app.post('/api/auth/login', (req, res) => {
     signature: user.signature || null,
   };
   res.json({ token: jwt.sign(profile, secret, { expiresIn: '8h' }), user: profile });
+});
+
+app.get('/api/nominations/departments', authenticate, (req, res) => {
+  if (req.user.role !== 'supervisor') {
+    return res.status(403).json({ error: 'Only supervisors can distribute nomination calls.' });
+  }
+  const departmentRows = db.prepare(`
+    SELECT d.id, d.name
+    FROM departments d
+    WHERE d.name IN (${erdTrackingDepartmentNamesSql})
+      AND EXISTS (
+        SELECT 1 FROM supervisor_departments sd
+        WHERE sd.supervisor_id = ? AND sd.department_id = d.id
+      )
+    ORDER BY d.name
+  `).all(...erdTrackingDepartments, req.user.id);
+  res.json(departmentRows);
+});
+
+app.get('/api/nominations', authenticate, (req, res) => {
+  if (!['admin', 'erd', 'supervisor', 'department_head'].includes(req.user.role)) {
+    return res.status(403).json({ error: 'You are not authorized to view training nominations.' });
+  }
+  const opportunities = req.user.role === 'department_head'
+    ? db.prepare(`
+      SELECT o.*, nd.sent_at AS department_received_at
+      FROM nomination_opportunities o
+      JOIN nomination_dispatches nd ON nd.opportunity_id = o.id
+      WHERE nd.department_id = ?
+      ORDER BY o.deadline, o.id DESC
+    `).all(req.user.department_id || 0)
+    : req.user.role === 'supervisor'
+      ? db.prepare(`
+        SELECT DISTINCT o.*
+        FROM nomination_opportunities o
+        LEFT JOIN nomination_dispatches nd ON nd.opportunity_id = o.id
+        LEFT JOIN supervisor_departments sd ON sd.department_id = nd.department_id AND sd.supervisor_id = ?
+        WHERE o.status = 'published_to_supervision' OR sd.supervisor_id = ?
+        ORDER BY o.deadline, o.id DESC
+      `).all(req.user.id, req.user.id)
+      : db.prepare('SELECT * FROM nomination_opportunities ORDER BY deadline, id DESC').all();
+
+  const dispatchQuery = req.user.role === 'department_head'
+    ? db.prepare(`
+      SELECT nd.*, d.name AS department_name, u.name AS sent_by_name
+      FROM nomination_dispatches nd
+      JOIN departments d ON d.id = nd.department_id
+      JOIN users u ON u.id = nd.sent_by
+      WHERE nd.opportunity_id = ? AND nd.department_id = ?
+    `)
+    : req.user.role === 'supervisor'
+      ? db.prepare(`
+        SELECT nd.*, d.name AS department_name, u.name AS sent_by_name
+        FROM nomination_dispatches nd
+        JOIN departments d ON d.id = nd.department_id
+        JOIN users u ON u.id = nd.sent_by
+        JOIN supervisor_departments sd ON sd.department_id = nd.department_id
+        WHERE nd.opportunity_id = ? AND sd.supervisor_id = ?
+      `)
+      : db.prepare(`
+        SELECT nd.*, d.name AS department_name, u.name AS sent_by_name
+        FROM nomination_dispatches nd
+        JOIN departments d ON d.id = nd.department_id
+        JOIN users u ON u.id = nd.sent_by
+        WHERE nd.opportunity_id = ?
+      `);
+
+  const submissionQuery = req.user.role === 'department_head'
+    ? db.prepare(`
+      SELECT ns.*, d.name AS department_name, u.name AS submitted_by_name
+      FROM nomination_submissions ns
+      JOIN departments d ON d.id = ns.department_id
+      JOIN users u ON u.id = ns.submitted_by
+      WHERE ns.opportunity_id = ? AND ns.department_id = ?
+      ORDER BY ns.created_at DESC
+    `)
+    : req.user.role === 'supervisor'
+      ? db.prepare(`
+        SELECT ns.*, d.name AS department_name, u.name AS submitted_by_name
+        FROM nomination_submissions ns
+        JOIN departments d ON d.id = ns.department_id
+        JOIN users u ON u.id = ns.submitted_by
+        JOIN supervisor_departments sd ON sd.department_id = ns.department_id
+        WHERE ns.opportunity_id = ? AND sd.supervisor_id = ?
+          AND d.name IN (${erdTrackingDepartmentNamesSql})
+        ORDER BY ns.created_at DESC
+      `)
+      : db.prepare(`
+        SELECT ns.*, d.name AS department_name, u.name AS submitted_by_name
+        FROM nomination_submissions ns
+        JOIN departments d ON d.id = ns.department_id
+        JOIN users u ON u.id = ns.submitted_by
+        WHERE ns.opportunity_id = ? AND d.name IN (${erdTrackingDepartmentNamesSql})
+        ORDER BY ns.created_at DESC
+      `);
+
+  res.json(opportunities.map((opportunity) => {
+    const dispatches = req.user.role === 'department_head'
+      ? dispatchQuery.all(opportunity.id, req.user.department_id || 0)
+      : req.user.role === 'supervisor'
+        ? dispatchQuery.all(opportunity.id, req.user.id)
+        : dispatchQuery.all(opportunity.id);
+    const submissions = req.user.role === 'department_head'
+      ? submissionQuery.all(opportunity.id, req.user.department_id || 0)
+      : req.user.role === 'supervisor'
+        ? submissionQuery.all(opportunity.id, req.user.id, ...erdTrackingDepartments)
+        : submissionQuery.all(opportunity.id, ...erdTrackingDepartments);
+    return {
+      ...opportunity,
+      dispatches,
+      submissions: submissions.map((submission) => ({
+        ...submission,
+        form: JSON.parse(submission.form_json || '{}')
+      }))
+    };
+  }));
+});
+
+app.post('/api/nominations', authenticate, (req, res) => {
+  if (req.user.role !== 'erd') {
+    return res.status(403).json({ error: 'Only ERD staff can publish nomination calls to supervision.' });
+  }
+  const title = String(req.body?.title || '').trim();
+  const programCode = String(req.body?.programCode || '').trim();
+  const description = String(req.body?.description || '').trim();
+  const deadline = String(req.body?.deadline || '').trim();
+  if (!title || !programCode || !description || !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) {
+    return res.status(400).json({ error: 'Programme title, ERD code, instructions, and a valid deadline are required.' });
+  }
+  if (deadline < new Date().toISOString().slice(0, 10)) {
+    return res.status(400).json({ error: 'The nomination deadline must be today or a future date.' });
+  }
+  const result = db.prepare(`
+    INSERT INTO nomination_opportunities (title, program_code, description, deadline, created_by)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(title, programCode, description, deadline, req.user.id);
+  sendNotification({
+    roleTarget: 'supervisor',
+    title: 'New ERD nomination call',
+    message: `${title} is ready for distribution to assigned departments.`,
+    type: 'nomination_opportunity'
+  });
+  res.status(201).json({ success: true, id: Number(result.lastInsertRowid) });
+});
+
+app.post('/api/nominations/:id/distribute', authenticate, (req, res) => {
+  if (req.user.role !== 'supervisor') {
+    return res.status(403).json({ error: 'Only supervisors can distribute nomination calls.' });
+  }
+  const opportunityId = Number(req.params.id);
+  const opportunity = db.prepare('SELECT id, title, deadline FROM nomination_opportunities WHERE id = ?').get(opportunityId);
+  if (!opportunity) return res.status(404).json({ error: 'Nomination call not found.' });
+  if (opportunity.deadline < new Date().toISOString().slice(0, 10)) {
+    return res.status(400).json({ error: 'This nomination call is past its deadline.' });
+  }
+  const requestedIds = Array.isArray(req.body?.departmentIds)
+    ? [...new Set(req.body.departmentIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))]
+    : [];
+  if (!requestedIds.length) return res.status(400).json({ error: 'Select at least one department.' });
+  const placeholders = requestedIds.map(() => '?').join(',');
+  const departments = db.prepare(`
+    SELECT d.id, d.name, d.head_user_id
+    FROM departments d
+    ${req.user.role === 'supervisor' ? 'JOIN supervisor_departments sd ON sd.department_id = d.id AND sd.supervisor_id = ?' : ''}
+    WHERE d.id IN (${placeholders}) AND d.name IN (${erdTrackingDepartmentNamesSql})
+  `).all(
+    ...(req.user.role === 'supervisor' ? [req.user.id] : []),
+    ...requestedIds,
+    ...erdTrackingDepartments
+  );
+  if (departments.length !== requestedIds.length) {
+    return res.status(403).json({ error: 'One or more departments are outside your assigned nomination scope.' });
+  }
+
+  const send = db.prepare(`
+    INSERT INTO nomination_dispatches (opportunity_id, department_id, sent_by)
+    VALUES (?, ?, ?)
+    ON CONFLICT(opportunity_id, department_id) DO NOTHING
+  `);
+  departments.forEach((department) => {
+    send.run(opportunityId, department.id, req.user.id);
+    if (department.head_user_id) {
+      sendNotification({
+        userIds: [department.head_user_id],
+        title: 'ERD nomination call received',
+        message: `${opportunity.title} is open for nominations until ${opportunity.deadline}.`,
+        type: 'nomination_opportunity'
+      });
+    }
+  });
+  res.json({ success: true, departmentsSent: departments.length });
+});
+
+app.post('/api/nominations/:id/submissions', authenticate, (req, res) => {
+  if (req.user.role !== 'department_head' || !req.user.department_id) {
+    return res.status(403).json({ error: 'Only a department head can submit nominations for their department.' });
+  }
+  const opportunityId = Number(req.params.id);
+  const opportunity = db.prepare(`
+    SELECT o.id, o.title, o.program_code, o.deadline
+    FROM nomination_opportunities o
+    JOIN nomination_dispatches nd ON nd.opportunity_id = o.id
+    WHERE o.id = ? AND nd.department_id = ?
+  `).get(opportunityId, req.user.department_id);
+  if (!opportunity) return res.status(404).json({ error: 'This nomination call was not sent to your department.' });
+  if (opportunity.deadline < new Date().toISOString().slice(0, 10)) {
+    return res.status(400).json({ error: 'The nomination deadline has passed.' });
+  }
+  const form = req.body?.form || {};
+  const nomineeName = String(form.nomineeName || '').trim();
+  const requiredFields = ['nomineeNIC', 'nomineeEmail', 'nomineePhone', 'nomineeDesignation', 'nomineeService', 'emergencyContactName', 'academicQualificationsText'];
+  if (!nomineeName || requiredFields.some((field) => !String(form[field] || '').trim())) {
+    return res.status(400).json({ error: 'Complete all required nominee and ERD Form 2 details before submitting.' });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(form.nomineeEmail))) {
+    return res.status(400).json({ error: 'Enter a valid nominee email address.' });
+  }
+  const formData = {
+    erdForm2: {
+      ...form,
+      programTitle: opportunity.title,
+      programCode: opportunity.program_code
+    },
+    documents: req.body?.documents || {}
+  };
+  const result = db.prepare(`
+    INSERT INTO nomination_submissions (opportunity_id, department_id, submitted_by, nominee_name, form_json)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(opportunityId, req.user.department_id, req.user.id, nomineeName, JSON.stringify(formData));
+  sendNotification({
+    roleTarget: 'erd',
+    title: 'Department nomination submitted',
+    message: `${nomineeName} was nominated by ${req.user.department_name || 'a department'} for ${opportunity.title}.`,
+    type: 'nomination_submitted'
+  });
+  res.status(201).json({ success: true, id: Number(result.lastInsertRowid) });
 });
 
 // =========================================================================
@@ -385,7 +585,7 @@ app.put('/api/profile', authenticate, (req, res) => {
     return res.status(400).json({ error: 'A user with this email address already exists.' });
   }
 
-  const cleanSalutation = ['Mr.', 'Mrs.', 'Miss'].includes(salutation) ? salutation : (req.user.salutation || 'Mr.');
+  const cleanSalutation = ['Mr.', 'Mrs.', 'Miss'].includes(salutation) ? salutation : (req.user.salutation || '');
 
   let passwordHash = null;
   if (newPassword && newPassword.trim()) {
@@ -423,7 +623,30 @@ app.put('/api/profile', authenticate, (req, res) => {
 
 app.get('/api/requests', authenticate, (req, res) => {
   let rows;
-  if (req.user.role === 'department_head') {
+  if (req.user.role === 'erd') {
+    rows = db.prepare(`
+      SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation,
+        CASE WHEN rv.viewed_at IS NOT NULL THEN 1 ELSE 0 END AS is_viewed
+      FROM requests r
+      JOIN users u ON u.id = r.applicant_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      LEFT JOIN request_views rv ON rv.request_id = r.id AND rv.user_id = ?
+      WHERE COALESCE(d.name, r.department_name) IN (${erdTrackingDepartmentNamesSql})
+      ORDER BY r.created_at DESC, r.id DESC
+    `).all(req.user.id, ...erdTrackingDepartments);
+  } else if (req.user.role === 'supervisor') {
+    rows = db.prepare(`
+      SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation,
+        CASE WHEN rv.viewed_at IS NOT NULL THEN 1 ELSE 0 END AS is_viewed
+      FROM requests r
+      JOIN users u ON u.id = r.applicant_id
+      LEFT JOIN supervisor_departments sd ON sd.department_id = r.department_id AND sd.supervisor_id = ?
+      LEFT JOIN departments d ON d.id = r.department_id
+      LEFT JOIN request_views rv ON rv.request_id = r.id AND rv.user_id = ?
+      WHERE r.applicant_id = ? OR (sd.supervisor_id = ? AND COALESCE(d.name, r.department_name) IN (${erdTrackingDepartmentNamesSql}))
+      ORDER BY r.created_at DESC, r.id DESC
+    `).all(req.user.id, req.user.id, req.user.id, req.user.id, ...erdTrackingDepartments);
+  } else if (req.user.role === 'department_head') {
     rows = db.prepare(`
       SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation,
         CASE WHEN rv.viewed_at IS NOT NULL THEN 1 ELSE 0 END AS is_viewed
@@ -460,7 +683,28 @@ app.get('/api/requests', authenticate, (req, res) => {
 app.get('/api/requests/:id', authenticate, (req, res) => {
   const requestId = Number(req.params.id);
   let row;
-  if (req.user.role === 'department_head') {
+  if (req.user.role === 'erd') {
+    row = db.prepare(`
+      SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation,
+        CASE WHEN rv.viewed_at IS NOT NULL THEN 1 ELSE 0 END AS is_viewed
+      FROM requests r
+      JOIN users u ON u.id = r.applicant_id
+      LEFT JOIN departments d ON d.id = r.department_id
+      LEFT JOIN request_views rv ON rv.request_id = r.id AND rv.user_id = ?
+      WHERE r.id = ? AND COALESCE(d.name, r.department_name) IN (${erdTrackingDepartmentNamesSql})
+    `).get(req.user.id, requestId, ...erdTrackingDepartments);
+  } else if (req.user.role === 'supervisor') {
+    row = db.prepare(`
+      SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation,
+        CASE WHEN rv.viewed_at IS NOT NULL THEN 1 ELSE 0 END AS is_viewed
+      FROM requests r
+      JOIN users u ON u.id = r.applicant_id
+      LEFT JOIN supervisor_departments sd ON sd.department_id = r.department_id AND sd.supervisor_id = ?
+      LEFT JOIN departments d ON d.id = r.department_id
+      LEFT JOIN request_views rv ON rv.request_id = r.id AND rv.user_id = ?
+      WHERE r.id = ? AND (r.applicant_id = ? OR (sd.supervisor_id = ? AND COALESCE(d.name, r.department_name) IN (${erdTrackingDepartmentNamesSql})))
+    `).get(req.user.id, req.user.id, requestId, req.user.id, req.user.id, ...erdTrackingDepartments);
+  } else if (req.user.role === 'department_head') {
     row = db.prepare(`
       SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation,
         CASE WHEN rv.viewed_at IS NOT NULL THEN 1 ELSE 0 END AS is_viewed
@@ -509,7 +753,9 @@ app.post('/api/requests/:id/view', authenticate, (req, res) => {
 });
 
 app.post('/api/requests', authenticate, (req, res) => {
-  if (req.user.role !== 'applicant') return res.status(403).json({ error: 'Only applicants can submit a request.' });
+  if (req.user.role === 'erd') {
+    return res.status(403).json({ error: 'ERD accounts can view and track applications but cannot submit them.' });
+  }
   const { destination, purpose, startDate, endDate, leaveType, details } = req.body || {};
   const signature = req.body.signature || req.body.signatureDataUrl;
   if (![destination, purpose, startDate, endDate, leaveType, signature].every((value) => typeof value === 'string' && value.trim())) {
@@ -525,6 +771,12 @@ app.post('/api/requests', authenticate, (req, res) => {
         ? 'Complete all required fields in General 126 and Appendix 16.'
         : 'Complete all required fields in General 126.'
     });
+  }
+  if (details.erdNomination && !hasCompleteErdForm2(details)) {
+    return res.status(400).json({ error: 'Complete the required ERD Form 2 nominee and programme fields.' });
+  }
+  if (details.studyLeaveAgreementRequired && (!details.documents?.appendix8 || !details.documents?.appendix15)) {
+    return res.status(400).json({ error: 'Appendix 8 and Appendix 15 are required for full-pay study leave.' });
   }
   if (endDate < startDate) return res.status(400).json({ error: 'End date must be on or after the start date.' });
   const deptName = details.department?.trim() || '';
@@ -543,7 +795,7 @@ app.post('/api/requests', authenticate, (req, res) => {
   // Correct Flow Step 1: Submits directly to Department Head!
   const initialStatus = 'Pending Department Head Approval';
 
-  const userSalutation = req.user.salutation || 'Mr.';
+  const userSalutation = req.user.salutation || '';
   const detailsSalutation = ['Mr.', 'Mrs.', 'Miss'].includes(details.salutation) ? details.salutation : userSalutation;
 
   const updatedDetails = {
@@ -612,6 +864,7 @@ app.post('/api/requests/:id/officer-assessment', authenticate, (req, res) => {
   const requestId = Number(req.params.id);
   const request = db.prepare('SELECT * FROM requests WHERE id = ?').get(requestId);
   if (!request) return res.status(404).json({ error: 'Request not found.' });
+  const existingDetails = JSON.parse(request.details_json || '{}');
 
   const { officerAssessment, noteSheet, officerRemarks, signature, targetRole, targetAuthority } = req.body || {};
   if (!officerAssessment) {
@@ -662,7 +915,6 @@ app.post('/api/requests/:id/officer-assessment', authenticate, (req, res) => {
     date: new Date().toISOString().slice(0, 10),
   };
 
-  const existingDetails = JSON.parse(request.details_json || '{}');
   const updatedDetails = {
     ...existingDetails,
     officerAssessment,
@@ -737,6 +989,7 @@ app.post('/api/requests/:id/secretariat-clearance', authenticate, (req, res) => 
   const requestId = Number(req.params.id);
   const request = db.prepare('SELECT * FROM requests WHERE id = ?').get(requestId);
   if (!request) return res.status(404).json({ error: 'Request not found.' });
+  const existingDetails = JSON.parse(request.details_json || '{}');
 
   const { signature, note = '', decision = 'forward', targetRole } = req.body || {};
   const role = req.user.role;
@@ -793,14 +1046,14 @@ app.post('/api/requests/:id/secretariat-clearance', authenticate, (req, res) => 
       titleSi: ROLE_TITLES[role]?.si || '',
       userName: req.user.name,
       userEmail: req.user.email,
-      userDesignation: req.user.designation || 'ලේකම් (Secretary), සිවිල් ආරක්ෂක අමාත්‍යාංශය',
-      ministryName: 'සිවිල් ආරක්ෂක අමාත්‍යාංශය',
+      userDesignation: req.user.designation || ROLE_TITLES[role]?.en || role,
+      ministryName: existingDetails.departmentHeadEndorsement?.ministryName || existingDetails.ministry || '',
       signature,
       submissionText: 'ඉහත නම් සඳහන් නිලධාරියාගේ විදේශ නිවාඩු ඉල්ලීම නිර්දේශ කරනු ලබන අතර ඔබගේ අනුමැතිය සඳහා කාරුණිකව ඉදිරිපත් කරමි.',
       recipient: 'ගරු අමාත්‍යාංශය',
       remarks: note || 'ඉහත නම් සඳහන් නිලධාරියාගේ විදේශ නිවාඩු ඉල්ලීම නිර්දේශ කරනු ලබන අතර ඔබගේ අනුමැතිය සඳහා කාරුණිකව ඉදිරිපත් කරමි.',
       forwardedTo: 'president',
-      forwardedToTitle: 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය',
+      forwardedToTitle: ROLE_TITLES.president.en,
       decision: 'forward_president',
       timestamp: new Date().toISOString(),
       date: new Date().toISOString().slice(0, 10),
@@ -844,7 +1097,6 @@ app.post('/api/requests/:id/secretariat-clearance', authenticate, (req, res) => 
     return res.status(400).json({ error: 'Invalid decision specified.' });
   }
 
-  const existingDetails = JSON.parse(request.details_json || '{}');
   const clearances = Array.isArray(existingDetails.secretariatClearances) ? [...existingDetails.secretariatClearances] : [];
   clearances.push(clearanceRecord);
 
@@ -857,7 +1109,7 @@ app.post('/api/requests/:id/secretariat-clearance', authenticate, (req, res) => 
       signature,
       signatoryName: req.user.name,
       designation: 'ලේකම්',
-      ministry: 'සිවිල් ආරක්ෂක අමාත්‍යාංශය',
+      ministry: existingDetails.departmentHeadEndorsement?.ministryName || existingDetails.ministry || '',
       date: new Date().toISOString().slice(0, 10),
       timestamp: new Date().toISOString(),
       remarks: note || ''
@@ -944,8 +1196,8 @@ app.post('/api/requests/:id/presidential-decision', authenticate, (req, res) => 
     decisionText,
     userName: req.user.name,
     userEmail: req.user.email,
-    userDesignation: req.user.designation || 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය',
-    ministry: 'ජනාධිපති සහ ඩිජිටල් ආර්ථික අමාත්‍යාංශය',
+    userDesignation: req.user.designation || ROLE_TITLES.president.en,
+    ministry: existingDetails.departmentHeadEndorsement?.ministryName || existingDetails.ministry || '',
     signature,
     date: decisionDate,
     timestamp: new Date().toISOString(),
@@ -1041,7 +1293,7 @@ app.post('/api/requests/:id/department-head-endorsement', authenticate, (req, re
     return res.status(400).json({ error: 'Please draw and add your digital signature as Head of Department.' });
   }
 
-  if (!recommendation) {
+  if (!['recommended', 'not_recommended'].includes(recommendation)) {
     return res.status(400).json({ error: 'Please select whether leave is recommended or not recommended.' });
   }
 
@@ -1068,18 +1320,25 @@ app.post('/api/requests/:id/department-head-endorsement', authenticate, (req, re
   }
 
   const existingDetails = JSON.parse(request.details_json || '{}');
+  const resolvedMinistryName = String(ministryName || existingDetails.ministry || '').trim();
+  if (!resolvedMinistryName) {
+    return res.status(400).json({ error: 'Please provide the ministry name for this endorsement.' });
+  }
+  if (!['obtained', 'not_applicable'].includes(primeMinisterPermission)) {
+    return res.status(400).json({ error: 'Please select the Prime Minister permission status.' });
+  }
   const applicantUser = db.prepare('SELECT salutation FROM users WHERE id = ?').get(request.applicant_id);
   const defSalutation = (officerSalutation && officerSalutation !== 'Mr./Mrs./Miss')
     ? officerSalutation
-    : (existingDetails.salutation || applicantUser?.salutation || 'Mr.');
+    : (existingDetails.salutation || applicantUser?.salutation || '');
 
   const endorsementRecord = {
     myNo: myNo || `FV-${String(requestId).padStart(4, '0')}/HR/${new Date().getFullYear()}`,
-    ministryName: ministryName || 'Ministry of Technology',
+    ministryName: resolvedMinistryName,
     officerSalutation: defSalutation,
     actingArrangementsCertified: Boolean(actingArrangementsCertified),
     noDisciplinaryActionCertified: Boolean(noDisciplinaryActionCertified),
-    primeMinisterPermission: primeMinisterPermission || 'obtained',
+    primeMinisterPermission,
     recommendation,
     remarks: remarks || '',
     date: date || new Date().toISOString().slice(0, 10),
@@ -1150,6 +1409,9 @@ app.post('/api/requests/:id/department-head-endorsement', authenticate, (req, re
 });
 
 app.put('/api/requests/:id', authenticate, (req, res) => {
+  if (req.user.role === 'erd') {
+    return res.status(403).json({ error: 'ERD accounts have read-only access to applications.' });
+  }
   const requestId = Number(req.params.id);
   const request = db.prepare('SELECT * FROM requests WHERE id = ?').get(requestId);
   if (!request) return res.status(404).json({ error: 'Request not found.' });
@@ -1174,6 +1436,12 @@ app.put('/api/requests/:id', authenticate, (req, res) => {
     ...currentDetails,
     ...(details || {}),
   };
+  if (mergedDetails.erdNomination && !hasCompleteErdForm2(mergedDetails)) {
+    return res.status(400).json({ error: 'Complete the required ERD Form 2 nominee and programme fields.' });
+  }
+  if (mergedDetails.studyLeaveAgreementRequired && (!mergedDetails.documents?.appendix8 || !mergedDetails.documents?.appendix15)) {
+    return res.status(400).json({ error: 'Appendix 8 and Appendix 15 are required for full-pay study leave.' });
+  }
 
   let newStatus = request.status;
 
@@ -1413,20 +1681,30 @@ app.delete('/api/requests/:id', authenticate, (req, res) => {
 app.get('/api/requests/:id/download-zip', authenticate, async (req, res) => {
   const requestId = Number(req.params.id);
   const request = db.prepare(`
-    SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation
+    SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation,
+      d.name AS joined_department_name
     FROM requests r
     JOIN users u ON u.id = r.applicant_id
+    LEFT JOIN departments d ON d.id = r.department_id
     WHERE r.id = ?
   `).get(requestId);
   if (!request) return res.status(404).json({ error: 'Request not found.' });
 
   const isOwner = req.user.id === request.applicant_id;
   const isApprover = ['department_head', 'reviewer', 'assistant_secretary', 'senior_assistant_secretary', 'additional_secretary', 'secretary', 'authorized_official', 'minister', 'president', 'admin'].includes(req.user.role);
-  if (!isOwner && !isApprover) {
+  const departmentName = request.joined_department_name || request.department_name;
+  const isErdDepartment = erdTrackingDepartments.includes(departmentName);
+  const isAssignedSupervisor = req.user.role === 'supervisor' && Boolean(db.prepare(`
+    SELECT 1 FROM supervisor_departments sd
+    JOIN departments d ON d.id = sd.department_id
+    WHERE sd.supervisor_id = ? AND sd.department_id = ? AND d.name IN (${erdTrackingDepartmentNamesSql})
+  `).get(req.user.id, request.department_id, ...erdTrackingDepartments));
+  if (!isOwner && !isApprover && !(req.user.role === 'erd' && isErdDepartment) && !isAssignedSupervisor) {
     return res.status(403).json({ error: 'You are not authorized to download this application dossier.' });
   }
 
   try {
+    request.department_name = departmentName;
     request.details = JSON.parse(request.details_json || '{}');
     const { filename, buffer } = await generateRequestZip(request);
     res.setHeader('Content-Type', 'application/zip');
@@ -1439,7 +1717,53 @@ app.get('/api/requests/:id/download-zip', authenticate, async (req, res) => {
   }
 });
 
+app.get('/api/requests/:id/download-letter.docx', authenticate, async (req, res) => {
+  const requestId = Number(req.params.id);
+  const request = db.prepare(`
+    SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation,
+      d.name AS joined_department_name
+    FROM requests r
+    JOIN users u ON u.id = r.applicant_id
+    LEFT JOIN departments d ON d.id = r.department_id
+    WHERE r.id = ?
+  `).get(requestId);
+  if (!request) return res.status(404).json({ error: 'Request not found.' });
+
+  const isOwner = req.user.id === request.applicant_id;
+  const isApprover = ['department_head', 'reviewer', 'assistant_secretary', 'senior_assistant_secretary', 'additional_secretary', 'secretary', 'authorized_official', 'minister', 'president', 'admin'].includes(req.user.role);
+  const departmentName = request.joined_department_name || request.department_name;
+  const isErdDepartment = erdTrackingDepartments.includes(departmentName);
+  const isAssignedSupervisor = req.user.role === 'supervisor' && Boolean(db.prepare(`
+    SELECT 1 FROM supervisor_departments sd
+    JOIN departments d ON d.id = sd.department_id
+    WHERE sd.supervisor_id = ? AND sd.department_id = ? AND d.name IN (${erdTrackingDepartmentNamesSql})
+  `).get(req.user.id, request.department_id, ...erdTrackingDepartments));
+
+  if (!isOwner && !isApprover && !(req.user.role === 'erd' && isErdDepartment) && !isAssignedSupervisor) {
+    return res.status(403).json({ error: 'You are not authorized to download this letter.' });
+  }
+
+  try {
+    request.department_name = departmentName;
+    request.details = JSON.parse(request.details_json || '{}');
+    const buffer = await generateCoveringLetterDocx(request);
+    const filename = `FV-${String(requestId).padStart(4, '0')}_Covering_Letter_Draft.docx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', buffer.length);
+    res.send(buffer);
+  } catch (err) {
+    console.error('Error generating editable covering letter:', err);
+    res.status(500).json({ error: 'Failed to generate editable covering letter.' });
+  }
+});
+
 // Departments API (Admin registers departments and their heads)
+app.get('/api/departments/public', (_req, res) => {
+  const departments = db.prepare('SELECT id, name FROM departments ORDER BY name ASC').all();
+  res.json(departments);
+});
+
 app.get('/api/departments', authenticate, (req, res) => {
   const departments = db.prepare('SELECT * FROM departments ORDER BY id ASC').all();
   res.json(departments);
@@ -1468,13 +1792,14 @@ app.post('/api/departments', authenticate, (req, res) => {
   try {
     db.exec('BEGIN');
     const hash = bcrypt.hashSync(headPassword.trim(), 10);
-    const uResult = db.prepare('INSERT INTO users (name, email, role, password_hash, designation, department_name) VALUES (?, ?, ?, ?, ?, ?)').run(
+    const uResult = db.prepare('INSERT INTO users (name, email, role, password_hash, designation, department_name, salutation) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       headName.trim(),
       cleanEmail,
       'department_head',
       hash,
       headDesignation.trim(),
-      cleanName
+      cleanName,
+      ''
     );
     const headUserId = Number(uResult.lastInsertRowid);
 
@@ -1498,6 +1823,97 @@ app.post('/api/departments', authenticate, (req, res) => {
   }
 });
 
+app.get('/api/supervisor-dashboard/:id', authenticate, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only administrators can open supervisor dashboards.' });
+  const supervisorId = Number(req.params.id);
+  const supervisor = db.prepare('SELECT id, name, email, role FROM users WHERE id = ?').get(supervisorId);
+  if (!supervisor || supervisor.role !== 'supervisor') {
+    return res.status(404).json({ error: 'Supervisor account not found.' });
+  }
+
+  const departments = db.prepare(`
+    SELECT d.id, d.name
+    FROM supervisor_departments sd
+    JOIN departments d ON d.id = sd.department_id
+    WHERE sd.supervisor_id = ?
+    ORDER BY d.name
+  `).all(supervisorId);
+
+  const departmentIds = departments.map((department) => department.id);
+  let requests = [];
+  if (departmentIds.length > 0) {
+    const placeholders = departmentIds.map(() => '?').join(',');
+    requests = db.prepare(`
+      SELECT r.*, u.name AS applicant_name, u.email AS applicant_email, u.salutation AS applicant_salutation
+      FROM requests r
+      JOIN users u ON u.id = r.applicant_id
+      WHERE r.department_id IN (${placeholders})
+      ORDER BY r.created_at DESC, r.id DESC
+    `).all(...departmentIds);
+  }
+
+  const approvalQuery = db.prepare(`SELECT a.*, u.name AS approver_name, u.role AS approver_role FROM approvals a JOIN users u ON u.id = a.user_id WHERE a.request_id = ? ORDER BY a.id`);
+  const enriched = requests.map((row) => ({
+    ...row,
+    details: (() => {
+      try { return JSON.parse(row.details_json || '{}'); } catch { return {}; }
+    })(),
+    approvals: approvalQuery.all(row.id)
+  }));
+
+  res.json({ supervisor, departments, requests: enriched });
+});
+
+app.get('/api/supervisor-assignments', authenticate, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only administrators can view supervisor assignments.' });
+  const assignments = db.prepare(`
+    SELECT sd.supervisor_id, sd.department_id, d.name AS department_name
+    FROM supervisor_departments sd
+    JOIN departments d ON d.id = sd.department_id
+    ORDER BY sd.supervisor_id, d.name
+  `).all();
+  res.json(assignments);
+});
+
+app.post('/api/supervisor-assignments', authenticate, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only administrators can assign supervisors.' });
+  const supervisorId = Number(req.body?.supervisorId);
+  const departmentIds = Array.isArray(req.body?.departmentIds)
+    ? [...new Set(req.body.departmentIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))]
+    : [];
+
+  if (!supervisorId) return res.status(400).json({ error: 'Select a registered user.' });
+  if (departmentIds.length === 0) return res.status(400).json({ error: 'Select at least one department.' });
+
+  const supervisor = db.prepare('SELECT id, name, role FROM users WHERE id = ?').get(supervisorId);
+  if (!supervisor) return res.status(404).json({ error: 'Selected user was not found.' });
+  if (supervisor.role === 'admin') return res.status(400).json({ error: 'An administrator cannot be assigned as a supervisor.' });
+
+  const placeholders = departmentIds.map(() => '?').join(',');
+  const validDepartments = db.prepare(`SELECT id, name FROM departments WHERE id IN (${placeholders})`).all(...departmentIds);
+  if (validDepartments.length !== departmentIds.length) {
+    return res.status(400).json({ error: 'One or more selected departments are invalid.' });
+  }
+
+  try {
+    db.exec('BEGIN');
+    db.prepare('UPDATE users SET role = ?, department_id = NULL, department_name = NULL WHERE id = ?').run('supervisor', supervisorId);
+    db.prepare('DELETE FROM supervisor_departments WHERE supervisor_id = ?').run(supervisorId);
+    const insertAssignment = db.prepare('INSERT INTO supervisor_departments (supervisor_id, department_id) VALUES (?, ?)');
+    departmentIds.forEach((departmentId) => insertAssignment.run(supervisorId, departmentId));
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: err.message || 'Failed to assign supervisor.' });
+  }
+
+  res.status(201).json({
+    supervisorId,
+    departmentIds,
+    departments: validDepartments
+  });
+});
+
 app.delete('/api/departments/:id', authenticate, (req, res) => {
   if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only administrators can remove departments.' });
   const deptId = Number(req.params.id);
@@ -1511,6 +1927,7 @@ app.delete('/api/departments/:id', authenticate, (req, res) => {
 
   try {
     db.exec('BEGIN');
+    db.prepare('DELETE FROM supervisor_departments WHERE department_id = ?').run(deptId);
     db.prepare('DELETE FROM departments WHERE id = ?').run(deptId);
     if (dept.head_user_id) {
       db.prepare('UPDATE users SET department_id = NULL WHERE id = ?').run(dept.head_user_id);
@@ -1531,30 +1948,158 @@ app.get('/api/users', authenticate, (req, res) => {
 
 app.post('/api/users', authenticate, (req, res) => {
   if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only administrators can add users.' });
-  const { name, email, role, password, designation, departmentName, salutation } = req.body || {};
+  const { name, email, role, password, designation, departmentId, departmentName, salutation } = req.body || {};
   if (!name || !email || !role || !password) {
     return res.status(400).json({ error: 'Name, email, role, and password are required.' });
   }
-  const validRoles = ['admin', 'applicant', 'reviewer', 'department_head', 'authorized_official', 'minister', 'president', 'assistant_secretary', 'senior_assistant_secretary', 'additional_secretary', 'secretary'];
+  if (typeof password !== 'string' || password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  }
+  const validRoles = ['admin', 'applicant', 'supervisor', 'erd', 'reviewer', 'department_head', 'authorized_official', 'minister', 'president', 'assistant_secretary', 'senior_assistant_secretary', 'additional_secretary', 'secretary'];
   if (!validRoles.includes(role)) {
     return res.status(400).json({ error: 'Invalid role selected.' });
+  }
+  let department = null;
+  if (departmentId) {
+    const parsedDepartmentId = Number(departmentId);
+    if (!Number.isInteger(parsedDepartmentId) || parsedDepartmentId < 1) {
+      return res.status(400).json({ error: 'Select a valid department.' });
+    }
+    department = db.prepare('SELECT id, name FROM departments WHERE id = ?').get(parsedDepartmentId);
+    if (!department) return res.status(400).json({ error: 'The selected department was not found.' });
+  }
+  if (['applicant', 'department_head'].includes(role) && !department) {
+    return res.status(400).json({ error: 'Select a department for this portal account.' });
   }
   const existing = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').get(email.trim());
   if (existing) {
     return res.status(400).json({ error: 'A user with this email already exists.' });
   }
-  const cleanSalutation = ['Mr.', 'Mrs.', 'Miss'].includes(salutation) ? salutation : 'Mr.';
+  const cleanSalutation = ['Mr.', 'Mrs.', 'Miss'].includes(salutation) ? salutation : '';
   const hash = bcrypt.hashSync(password, 10);
-  const result = db.prepare('INSERT INTO users (name, email, role, password_hash, designation, department_name, salutation) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-    name.trim(),
-    email.trim().toLowerCase(),
+  const cleanName = name.trim();
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanDesignation = designation?.trim() || (role === 'department_head' ? department?.head_designation : null) || null;
+  let userId;
+  try {
+    db.exec('BEGIN');
+    userId = Number(db.prepare(`
+      INSERT INTO users (name, email, role, password_hash, department_id, department_name, designation, salutation)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      cleanName,
+      cleanEmail,
+      role,
+      hash,
+      department?.id || null,
+      department?.name || departmentName?.trim() || null,
+      cleanDesignation,
+      cleanSalutation
+    ).lastInsertRowid);
+    if (role === 'department_head') {
+      db.prepare(`
+        UPDATE departments
+        SET head_user_id = ?, head_name = ?, head_email = ?, head_designation = ?
+        WHERE id = ?
+      `).run(userId, cleanName, cleanEmail, cleanDesignation, department.id);
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: error.message || 'Failed to create user.' });
+  }
+  res.status(201).json({
+    id: userId,
+    name: cleanName,
+    email: cleanEmail,
     role,
-    hash,
-    designation?.trim() || null,
-    departmentName?.trim() || null,
-    cleanSalutation
-  );
-  res.status(201).json({ id: Number(result.lastInsertRowid), name: name.trim(), email: email.trim().toLowerCase(), role, salutation: cleanSalutation });
+    department_id: department?.id || null,
+    department_name: department?.name || departmentName?.trim() || null,
+    designation: cleanDesignation,
+    salutation: cleanSalutation
+  });
+});
+
+app.put('/api/users/:id', authenticate, (req, res) => {
+  if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only administrators can edit users.' });
+  const targetId = Number(req.params.id);
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+
+  const { name, email, role, password, designation, departmentId, departmentName, salutation, departmentIds } = req.body || {};
+  if (!name?.trim() || !email?.trim() || !role) {
+    return res.status(400).json({ error: 'Name, email, and role are required.' });
+  }
+  const validRoles = ['admin', 'applicant', 'supervisor', 'erd', 'reviewer', 'department_head', 'authorized_official', 'minister', 'president', 'assistant_secretary', 'senior_assistant_secretary', 'additional_secretary', 'secretary'];
+  if (!validRoles.includes(role)) return res.status(400).json({ error: 'Invalid role selected.' });
+
+  const cleanEmail = email.trim().toLowerCase();
+  const existing = db.prepare('SELECT id FROM users WHERE lower(email) = lower(?) AND id <> ?').get(cleanEmail, targetId);
+  if (existing) return res.status(400).json({ error: 'A user with this email already exists.' });
+  if (password && password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+
+  let department = null;
+  if (Number(departmentId) > 0) {
+    department = db.prepare('SELECT id, name FROM departments WHERE id = ?').get(Number(departmentId));
+  } else if (departmentName?.trim()) {
+    department = db.prepare('SELECT id, name FROM departments WHERE lower(name) = lower(?)').get(departmentName.trim());
+  }
+  if (departmentId && !department) return res.status(400).json({ error: 'The selected department was not found.' });
+  if (['applicant', 'department_head'].includes(role) && !department) {
+    return res.status(400).json({ error: 'Select a department for this portal account.' });
+  }
+
+  const cleanSalutation = ['Mr.', 'Mrs.', 'Miss'].includes(salutation) ? salutation : (target.salutation || '');
+  const passwordHash = password ? bcrypt.hashSync(password, 10) : null;
+
+  try {
+    db.exec('BEGIN');
+    if (passwordHash) {
+      db.prepare(`
+        UPDATE users SET name = ?, email = ?, role = ?, password_hash = ?, designation = ?, department_id = ?, department_name = ?, salutation = ?
+        WHERE id = ?
+      `).run(
+        name.trim(), cleanEmail, role, passwordHash, designation?.trim() || null,
+        department?.id || null, department?.name || departmentName?.trim() || null,
+        cleanSalutation, targetId
+      );
+    } else {
+      db.prepare(`
+        UPDATE users SET name = ?, email = ?, role = ?, designation = ?, department_id = ?, department_name = ?, salutation = ?
+        WHERE id = ?
+      `).run(
+        name.trim(), cleanEmail, role, designation?.trim() || null,
+        department?.id || null, department?.name || departmentName?.trim() || null,
+        cleanSalutation, targetId
+      );
+    }
+
+    db.prepare('DELETE FROM supervisor_departments WHERE supervisor_id = ?').run(targetId);
+    if (target.role === 'department_head') {
+      db.prepare('UPDATE departments SET head_user_id = NULL WHERE head_user_id = ?').run(targetId);
+    }
+    if (role === 'department_head') {
+      db.prepare(`
+        UPDATE departments
+        SET head_user_id = ?, head_name = ?, head_email = ?, head_designation = ?
+        WHERE id = ?
+      `).run(targetId, name.trim(), cleanEmail, designation?.trim() || null, department.id);
+    }
+    if (role === 'supervisor' && Array.isArray(departmentIds)) {
+      const insertAssignment = db.prepare('INSERT OR IGNORE INTO supervisor_departments (supervisor_id, department_id) VALUES (?, ?)');
+      departmentIds.map(Number).filter((id) => Number.isInteger(id) && id > 0).forEach((departmentIdToAssign) => {
+        const validDepartment = db.prepare('SELECT id FROM departments WHERE id = ?').get(departmentIdToAssign);
+        if (validDepartment) insertAssignment.run(targetId, departmentIdToAssign);
+      });
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return res.status(500).json({ error: err.message || 'Failed to update user.' });
+  }
+
+  const updated = db.prepare('SELECT id, name, email, role, department_id, department_name, designation, salutation FROM users WHERE id = ?').get(targetId);
+  res.json(updated);
 });
 
 app.delete('/api/users/:id', authenticate, (req, res) => {
@@ -1563,6 +2108,8 @@ app.delete('/api/users/:id', authenticate, (req, res) => {
   if (targetId === req.user.id) return res.status(400).json({ error: 'You cannot delete your own administrator account.' });
   const hasRequests = db.prepare('SELECT id FROM requests WHERE applicant_id = ? LIMIT 1').get(targetId);
   if (hasRequests) return res.status(400).json({ error: 'Cannot delete user because they have submitted requests.' });
+  db.prepare('UPDATE departments SET head_user_id = NULL WHERE head_user_id = ?').run(targetId);
+  db.prepare('DELETE FROM supervisor_departments WHERE supervisor_id = ?').run(targetId);
   db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
   res.json({ success: true });
 });
