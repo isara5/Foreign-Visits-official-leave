@@ -3665,6 +3665,21 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  function getPortalRoleError(role) {
+    if (loginPurpose === 'erd-supervision' && !['admin', 'erd', 'supervisor'].includes(role)) {
+      return 'Use an ERD Officer, Supervisor, or Administrator account for this portal.';
+    }
+    if (loginPurpose === 'erd-portal' && !['admin', 'erd'].includes(role)) {
+      return 'Use an ERD Officer or Administrator account for this portal.';
+    }
+    if (loginPurpose === 'department-nominations' && !['admin', 'department_head'].includes(role)) {
+      return 'Use a Department Head or Administrator account for this portal.';
+    }
+    return '';
+  }
+
+  const portalDemoAccounts = demoAccounts.filter((account) => !getPortalRoleError(account.role));
+
   useEffect(() => {
     async function fetchRegistrationDepartments() {
       try {
@@ -3696,15 +3711,8 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Unable to sign in.');
-      if (loginPurpose === 'erd-supervision' && !['admin', 'erd', 'supervisor'].includes(data.user.role)) {
-        throw new Error('Use an ERD Officer, Supervisor, or Administrator account for this portal.');
-      }
-      if (loginPurpose === 'erd-portal' && !['admin', 'erd'].includes(data.user.role)) {
-        throw new Error('Use an ERD Officer or Administrator account for this portal.');
-      }
-      if (loginPurpose === 'department-nominations' && !['admin', 'department_head'].includes(data.user.role)) {
-        throw new Error('Use a Department Head or Administrator account for this portal.');
-      }
+      const portalRoleError = getPortalRoleError(data.user.role);
+      if (portalRoleError) throw new Error(portalRoleError);
       onLogin(data, loginPurpose);
     } catch (reason) {
       setError(t.errors[reason.message] || reason.message);
@@ -3725,6 +3733,8 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Unable to open demo account.');
+      const portalRoleError = getPortalRoleError(data.user.role);
+      if (portalRoleError) throw new Error(portalRoleError);
       onLogin(data, loginPurpose);
     } catch (reason) {
       setDemoError(reason.message || 'Unable to open demo account.');
@@ -4004,7 +4014,7 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
               </div>
 
               {/* Demo accounts are stored in the database and available only in development. */}
-              {loginPurpose === 'foreign-leave' && <div className="demo-box" style={{ display: 'block', marginTop: '16px' }}>
+              <div className="demo-box" style={{ display: 'block', marginTop: '16px' }}>
                 <div className="demo-heading" style={{ marginBottom: '6px' }}>
                   <ShieldCheck size={14} />
                   {t.sample}
@@ -4013,7 +4023,7 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
                   {t.demoHint}
                 </p>
                 <div className="auth-sample-grid">
-                  {demoAccounts.map((account) => (
+                  {portalDemoAccounts.map((account) => (
                     <div
                       key={account.id}
                       className="sample-user-chip"
@@ -4028,10 +4038,10 @@ function AuthPage({ language, setLanguage, t, onLogin }) {
                       <span>{account.email}</span>
                     </div>
                   ))}
-                  {!demoAccounts.length && <span>{demoError || 'No demo accounts are configured in the database.'}</span>}
+                  {!portalDemoAccounts.length && <span>{demoError || (language === 'en' ? 'No demo accounts are configured for this portal.' : 'මෙම ද්වාරය සඳහා demo ගිණුම් සකසා නැත.')}</span>}
                 </div>
-                {demoError && demoAccounts.length > 0 && <div className="form-error">{demoError}</div>}
-              </div>}
+                {demoError && portalDemoAccounts.length > 0 && <div className="form-error">{demoError}</div>}
+              </div>
 
               {loginPurpose === 'foreign-leave' && <div style={{ textAlign: 'center', marginTop: '14px' }}>
                 <button
